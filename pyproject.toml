@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "c64-sid-converter"
+description = "Convert Commodore 64 SID files to editable tracker modules (XM) with real notes and effects"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "The Cactus Man" }]
+dependencies = ["numpy", "pyresidfp>=0.17"]
+dynamic = ["version"]
+
+[project.scripts]
+sidconvert = "sidconvert.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/The-Cactus-Man/c64-sid-converter"
+
+[tool.setuptools]
+packages = ["sidconvert"]
+
+[tool.setuptools.dynamic]
+version = { attr = "sidconvert.__version__" }

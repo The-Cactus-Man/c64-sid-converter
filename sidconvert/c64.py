@@ -7,6 +7,7 @@ from .cpu6502 import CPU, I, CPUError
 LINE = 63
 IDLE = 0xFFF0                     # hit återvänder init, sedan väntar vi bara på avbrott
 NEVER = 1 << 62
+LATE = 3                          # så långt före en instruktions slut måste avbrottet komma för att hinna med
 
 
 class Timer:
@@ -160,7 +161,7 @@ class C64(CPU):
         self.next_event = min(self.next_raster, *(t.zero for c in (self.cia1, self.cia2) for t in c.t))
 
     def events(self):
-        now = self.cycles
+        now = self.cycles - LATE
         while self.next_event <= now:
             if self.next_raster <= now:
                 self.vic_flags |= 1
@@ -205,10 +206,20 @@ class C64(CPU):
             self.cycles += 6
             self.i_rts(None)
 
+    def fetch_io(self, pc):
+        """Programkod som körs ur en timer: hoppadressen är då timerns värde, för att få exakt takt."""
+        now = self.cycles
+        code = []
+        for k in range(3):
+            self.cycles = now + k
+            code.append(self.rd(pc + k))
+        self.cycles = now
+        self.mem[pc:pc + 3] = bytes(code)
+
     def run(self, until):
         mem, seen = self.mem, set()
         while self.cycles < until:
-            if self.cycles >= self.next_event:
+            if self.cycles - LATE >= self.next_event:
                 self.events()
             if self.cia2.line:
                 if not self.nmi_seen:
@@ -221,6 +232,8 @@ class C64(CPU):
                 self.kernal()
                 continue
             if pc != IDLE:
+                if 0xDC00 <= pc < 0xDE00 and self.io_visible():
+                    self.fetch_io(pc)
                 self.step()
                 if self.pc > pc:
                     continue
@@ -237,7 +250,7 @@ class C64(CPU):
                 self.p &= ~I
                 if self.vic_flags & self.vic_mask or self.cia1.line:
                     continue
-            self.cycles = max(self.cycles, min(self.next_event, until))   # väntar: hoppa till nästa händelse
+            self.cycles = max(self.cycles, min(self.next_event + LATE, until))   # väntar: hoppa till nästa händelse
 
     def start(self, init, song):
         self.sp = 0xFF

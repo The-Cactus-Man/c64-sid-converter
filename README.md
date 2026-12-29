@@ -50,6 +50,7 @@ middle of a note. If you replace an instrument, replace its `held` version too.
 ## Limitations
 
 - Tunes for more than one SID chip and tunes written in BASIC are not supported.
+- Tunes with their own software synth (such as Hi Fi Sky) are only partly converted: the notes of the digital voices never reach the SID chip.
 - RSID tunes run on a small built-in C64 emulation without badlines, so some may not work.
 - An XM cell only holds one effect (`.xrns` has no such limit), so an effect is occasionally left out. The program tells you when that happens.
 - `.xrns` export is new and only tested with Renoise 3.5.3. `.mid` export is planned.

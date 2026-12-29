@@ -73,6 +73,8 @@ def main():
         print(f"Note: {cut} effects did not fit")
     if lost:
         print(f"WARNING: {lost} of {sum(len(i.notes) for i in song.instruments)} notes did not fit and are missing from the module")
+    if log.stream:
+        print(f"WARNING: voice {log.stream} is the output of a software synth or sample player; its notes are not in the module")
     if song.grid < 3:
         print("WARNING: no steady grid found, notes may be off the rows")
     for i, ins in enumerate(song.instruments, 1):

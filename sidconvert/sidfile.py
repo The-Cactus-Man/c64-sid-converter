@@ -55,6 +55,7 @@ class RegLog:
     regs: np.ndarray
     writes: list = field(repr=False)
     digi: int = 0          # antal skrivningar till volymregistret som är digi-ljud
+    stream: int = 0        # stämma (1-3) som används som ljudutgång för en mjukvarusynt eller samplingar
 
     @property
     def fps(self):
@@ -125,6 +126,10 @@ def capture_irq(sid, song, seconds):
         f = max(0, (t - cut) // frame)
         if f < n:
             writes[f].append((max(0, t - cut - f * frame), r, v))
+    # en stämma vars frekvens skrivs om tusentals gånger i sekunden spelar ett färdigmixat ljud, inga toner
+    stream = next((v + 1 for v in range(3) if sum(r == 7 * v + 1 for _, r, _ in log) > 1000 * seconds), 0)
+    if stream:
+        writes = [[x for x in w if x[1] // 7 != stream - 1] for w in writes]
     regs = np.zeros(25, np.uint8)
     # digi-ljud: volymregistret skrivs många gånger per ruta. Räkna det inte som musikens volym.
     digi, volume = 0, 15
@@ -138,4 +143,4 @@ def capture_irq(sid, song, seconds):
         elif vols:
             volume = vols[-1] & 15
         snap[f] = regs
-    return RegLog(clock, frame, snap, writes, digi)
+    return RegLog(clock, frame, snap, writes, digi, stream)

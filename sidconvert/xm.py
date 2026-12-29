@@ -313,23 +313,43 @@ def _build_rows(song, chans, clock, fpr, speed, bpm, rich=False):
                 r = pos(n.level_to)[0]
                 if r0 < r < min(rend, total) and not n.ghost:
                     rows[r][ci].vol = 0x10 + round(64 * n.gain)
-            prev = n.segments[0].pitch
+            prev, tied = n.segments[0].pitch, None
+            first_end = song.to_frame((r0 + 1) * fpr / song.grid)
+            longest = min(n.segments[0].end, first_end) - n.start
+            sound = float(prev)                               # tonhöjden som mönstret ger just nu
+            if n.curve is not None and abs(n.curve[0] - prev) <= 0.5:
+                sound = float(n.curve[0])
             for k, s in enumerate(n.segments):
                 (a, ta), (b, tb) = pos(s.start), pos(s.end)
                 a, b = a + (ta * 2 >= speed), b + (tb * 2 >= speed)
-                if k and (s.pitch != prev or n.segments[k - 1].slide or n.segments[k - 1].bend) and r0 < a < min(rend, total) and a not in starts and not s.slide:
+                if k and a <= r0:                             # flera tonhöjder på tonens första rad: den längsta gäller
+                    long = min(s.end, first_end) - s.start
+                    if long < longest:
+                        continue
+                    longest = long
+                    sound = float(round(s.pitch + s.slide) if s.slide and b <= a else s.pitch)
+                    c.note = xm_note(int(sound))
+                elif k and (s.pitch != prev or n.segments[k - 1].slide or n.segments[k - 1].bend) and r0 < a < min(rend, total) and a not in starts and not s.slide:
                     if not rows[a][ci].note:
                         rows[a][ci].note = xm_note(s.pitch)
                         fx(a, 3, 0xFF)
+                        sound = float(s.pitch)
+                    elif a == tied:                           # två byten på samma rad: det sista gäller
+                        rows[a][ci].note = xm_note(s.pitch)
+                        sound = float(s.pitch)
+                    tied = a
                 prev = s.pitch
                 if (s.slide or s.bend) and b > a:
-                    now = float(n.curve[s.start - n.start])
+                    now = sound
                     for r in range(a, min(b, total)):         # följ kurvan rad för rad
                         f = min(s.end - 1, song.to_frame((r + 1) * fpr / song.grid)) - n.start
                         want = float(np.interp(f, np.arange(len(n.curve)), n.curve))
+                        if s.slide and f >= s.end - 1 - n.start:      # framme: hela glidet ska hinna med
+                            want = float(n.curve[s.start - n.start]) + s.slide
                         amt = min(255, round(abs(want - now) * 16 / (speed - 1)))
                         if amt and (r not in starts or r == r0) and fx(r, 1 if want > now else 2, amt):
                             now += math.copysign(amt * (speed - 1) / 16, want - now)
+                    sound = now
                 if s.chords and rich:
                     tones, where = arpeggio_line(s)
                     at, now = None, float(s.pitch)
@@ -393,9 +413,12 @@ def _build_rows(song, chans, clock, fpr, speed, bpm, rich=False):
             # stämman tas över av ett annat instrument: tysta svansen
             if rend < total:
                 nxt = next((m for m in voice_starts[n.voice] if m.start == n.end), None)
-                if nxt is not None and home.get(id(nxt)) != ci and rend < total and rend > r0:
-                    if rend not in starts:
+                if nxt is None or home.get(id(nxt)) != ci:
+                    if rend > r0 and rend not in starts:
                         stop(rend, ci)
+                    elif rend == r0 and rend + 1 not in starts:   # tonen ryms inom raden
+                        t = max(1, pos(n.end)[1])
+                        fx(r0, *((0x14, t) if rich else (0xE, 0xC0 | t)))
             if n.ghost and rend < total and rend not in starts:
                 stop(rend, ci)
             if n.vib_depth >= 0.06:

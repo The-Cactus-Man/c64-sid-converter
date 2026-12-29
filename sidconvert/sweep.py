@@ -8,7 +8,7 @@ from itertools import product
 
 import numpy as np
 
-from .render import Sample, fade_in, instrument_samples, plain, tone_sample
+from .render import TOP, Sample, fade_in, instrument_samples, plain, tone_sample
 
 AUDIBLE = 0.12                 # så mycket måste klangen skilja från en stillastående för att svepet ska tas med
 BETTER = 0.8                   # så stor del av skillnaden får högst vara kvar med svepet, och för ett tredje lager
@@ -95,7 +95,7 @@ def find_sweeps(ins, log, m8580):
     still = plain(ins.program, ins.attack, ins, log)[-1]
     wave, usual = still[0] & 0xF6, still[1:3]
     values, held = _values(ins, log, wave)
-    midi = max(24, int(np.median([s.pitch for n in ins.notes for s in n.segments])))
+    midi = min(TOP, max(24, int(np.median([s.pitch for n in ins.notes for s in n.segments]))))
     grid = [k / 32 for k in range(32)]
     out = []
     for axis, name, on, least in ((0, "Pulse width", wave & 0x40, 64),

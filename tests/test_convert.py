@@ -12,8 +12,8 @@ from xml.etree import ElementTree
 import numpy as np
 
 from sidconvert import xm, xrns
-from sidconvert.analyze import join_rare, siren, slow_or_short, wide_vibrato
-from sidconvert.model import Note, Segment
+from sidconvert.analyze import bound_run, join_rare, siren, split_segments, tuning, slow_or_short, wide_vibrato
+from sidconvert.model import Instrument, Note, Segment, Song
 
 TUNE = [48, 52, 55, 60, 57, 53, 50, 47]          # MIDI-toner
 STEP, GATE = 12, 8                               # bildrutor
@@ -185,6 +185,59 @@ class Convert(unittest.TestCase):
         notes, keys = tune(90), [usual] * 40 + [rare]    # en annan stämma: ska inte slås ihop
         join_rare(notes, keys, log)
         self.assertEqual(keys[40], rare)
+
+    def test_bound_notes_are_not_an_arpeggio(self):
+        run_up = np.repeat([39.0, 41, 44, 46, 44, 41], 5)
+        self.assertTrue(bound_run(run_up))
+        self.assertEqual([s.pitch for s in split_segments(run_up, 0, 30)], [39, 41, 44, 46, 44, 41])
+        chord = np.tile(np.repeat([68.0, 65, 62, 58], 2), 3)       # fyra toner, två rutor var
+        self.assertFalse(bound_run(chord))
+        self.assertEqual([(s.pitch, s.arp) for s in split_segments(chord, 0, 24)], [(58, (4, 7, 10))])
+
+    def test_arpeggio_keeps_its_order(self):
+        self.assertEqual(split_segments(np.tile([60.0, 64, 67], 6), 0, 18)[0].arp, (4, 7))
+        self.assertEqual(split_segments(np.tile([67.0, 64, 60], 6), 0, 18)[0].arp, (7, 4))
+
+    def test_tuning(self):
+        found = [(0, 0, 12, 12)]
+        self.assertAlmostEqual(tuning([np.repeat([60.35, 64.35, 67.35], 4)], found), 0.35)
+        self.assertEqual(tuning([np.repeat([60.0, 64.3, 67.6], 4)], found), 0.0)
+
+    def test_glide_to_a_new_level(self):
+        wobble = np.array([0, 0.3, 0, -0.3] * 4)
+        tone = np.r_[60 + wobble, 60.5, 61, 61.5, 62 + wobble]     # svajar, glider upp och svajar vidare
+        segs = split_segments(tone, 0, len(tone))
+        self.assertEqual([s.pitch for s in segs if not s.slide], [60, 62])
+        quick = np.r_[76, 77.1, 78.2, 79.2, np.full(12, 80.0)]
+        segs = split_segments(quick, 0, 16)
+        self.assertEqual([(s.start, s.end, s.pitch, round(s.slide)) for s in segs], [(0, 4, 76, 4), (4, 16, 80, 0)])
+
+    def rows_for(self, curve):
+        """Mönsterrader för en ensam ton, sex rutor per rad och speed 6."""
+        n = Note(0, 0, len(curve), len(curve), split_segments(curve, 0, len(curve)), curve=curve)
+        ins = Instrument("pulse", 0x09, 0xF0, False, [], family=("tone",))
+        ins.notes.append(n)
+        steps = len(curve) // 6
+        song = Song("", "", 50.12, 6.0, [6 * i for i in range(steps + 1)], list(range(steps + 1)))
+        song.instruments, song.steps = [ins], steps
+        return [r[0] for r in xm._build_rows(song, xm.allocate_channels(song), 985248, 6.0, 6, 125)[0]]
+
+    def test_scoop_does_not_end_sharp(self):
+        rows = self.rows_for(np.r_[55.0, 58.6, np.full(10, 59.0)])
+        self.assertEqual(rows[0].note, xm.xm_note(59))
+        self.assertFalse(any(c.fx in (1, 2) for c in rows))
+        rows = self.rows_for(np.r_[57.0, 60.2, np.full(10, 61.0)])
+        self.assertEqual((rows[0].note, rows[0].fx), (xm.xm_note(61), 0))
+
+    def test_glide_into_vibrato_lands_on_its_middle(self):
+        wobble = np.tile([76.3, 76.5, 76.5, 76.3, 75.8, 75.5, 75.5, 75.8], 4)
+        rows = self.rows_for(np.r_[np.linspace(74, 75.8, 8), wobble, 76, 76])
+        self.assertIn(xm.xm_note(76), [c.note for c in rows])
+        self.assertNotIn(xm.xm_note(77), [c.note for c in rows])
+
+    def test_longest_pitch_wins_on_the_first_row(self):
+        rows = self.rows_for(np.r_[45.0, np.full(11, 55.0)])       # förra tonens höjd ligger kvar en ruta
+        self.assertEqual(rows[0].note, xm.xm_note(55))
 
     def test_not_a_sid(self):
         with tempfile.TemporaryDirectory() as tmp:

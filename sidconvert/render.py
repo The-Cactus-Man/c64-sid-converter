@@ -7,6 +7,7 @@ from pyresidfp._pyresidfp import ChipModel
 
 REG = list(WritableRegister)[:25]
 assert [int(x.value) for x in REG] == list(range(25))
+TOP = 106           # högsta hela ton som ryms i SID:ens frekvensregister
 
 
 # pyresidfp 0.17 kraschar ibland (access violation) när emulatorn skapas sent i en process som redan
@@ -259,7 +260,7 @@ def instrument_samples(ins, log, m8580, step=3, max_samples=16, at=None):
         step += 1
     out = []
     for z in range(lo, hi + 1, step):
-        root = min(z + step // 2, hi)
+        root = min(z + step // 2, hi, TOP)
         x, rate, loop = tone_sample(ins, root, log, m8580, at)
         out.append(Sample(x, rate, root, z, z + step - 1, loop))
     out[0].lo, out[-1].hi = 0, 127

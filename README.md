@@ -27,6 +27,7 @@ This writes `tune.xm`, a reference recording of the original (`tune_original.wav
 | `--no-sweeps` | leave out all macro automation from the `.xrns`, so that more patterns repeat |
 | `--layout instrument` | one track per instrument instead of one per SID voice, handy for remixing. An instrument that plays in several voices at once gets an extra track |
 | `--layout sound` | one track per kind of sound (same waveform and envelope) |
+| `--vst` | write a Renoise song (`tune_vst.xrns`) where the notes are played by the free synth [Surge XT](https://surge-synthesizer.github.io/), see below |
 | `--songlengths FILE` | path to `Songlengths.md5` |
 
 The tune ends where it loops or goes silent. If it does neither, the length is looked up in `Songlengths.md5` from the
@@ -47,13 +48,25 @@ not show the musical tempo.
 Instruments named `... held` are the same sound without the attack. They take over when an arpeggio changes chord in the
 middle of a note. If you replace an instrument, replace its `held` version too.
 
+## Played by a synth (`--vst`)
+
+`sidconvert tune.sid --vst` writes `tune_vst.xrns`, where every instrument except the drums is played by Surge XT (VST3).
+Surge XT must be installed, both where you convert (on Windows, in its default folder) and where you play the song. The
+sounds are stored in the song, so there is nothing to load.
+
+- Each instrument has its own track, and an instrument that plays in several voices at once gets more than one.
+- The Surge sound has the waveform, envelope and filter of the SID instrument, and a burst of noise in the attack if the original has one.
+- Slides, vibrato and arpeggios are automation of Surge's own pitch parameter, because Renoise's pitch effects do not reach plugins.
+- Pulse width, filter, ring modulation, sync and noise that comes and goes are automation of Surge's macros, which are named after what they do.
+- Change the sound in Surge as you like: notes and pitch automation keep working. With another synth, only the notes and volumes carry over as they are. Point the *Instr. Automation* device at that synth's pitch parameter to get the rest.
+
 ## Limitations
 
 - Tunes for more than one SID chip and tunes written in BASIC are not supported.
 - Tunes with their own software synth (such as Hi Fi Sky) are only partly converted: the notes of the digital voices never reach the SID chip.
 - RSID tunes run on a small built-in C64 emulation without badlines, so some may not work.
 - An XM cell only holds one effect (`.xrns` has no such limit), so an effect is occasionally left out. The program tells you when that happens.
-- `.xrns` export is new and only tested with Renoise 3.5.3. `.mid` export is planned.
+- `.xrns` export and `--vst` are new and only tested with Renoise 3.5.3 on Windows. `.mid` export is planned.
 
 ## How it works
 

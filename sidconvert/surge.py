@@ -4,6 +4,7 @@ Utgår från mallen Init Saw i en installerad Surge XT, så att filen passar den
 import base64
 import re
 import struct
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +23,8 @@ FILTERS = {0x10: 1, 0x20: 6, 0x40: 4}                      # lågpass, bandpass,
 LOUDER = {True: 1.9, False: 0.1}     # så många dB starkare än SID:en (8580, 6581) är en ton med mallens volym
 NOISE = ((36, 48, 60, 69, 80, 95), (-0.85, -0.75, -0.65, -0.5, -0.35, -0.15))     # brusets färg för olika toner
 ENVELOPE = 6                   # LFO-formen
+RING, SYNC, NOISY = 2, 3, 4    # axlar utöver pulsbredd (0) och filter (1)
+LABELS = "Pulse width", "Filter cutoff", "Ring mod", "Sync", "Noise"
 LFO1 = 17                      # modulationskällans nummer
 FALL = 700                     # med form 2 tar SID:ens fall från full volym så här många steg i Surge
 
@@ -58,10 +61,12 @@ def _tone(osc, ctrl, pw):
             {o + "param2": 'deform_type="0"'})
 
 
-def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level=0.0, lead=None):
-    """still: (kontrollregister, pulsbredd, cutoff, filterval, filterläge ...). sweeps: [(axel, lägsta, högsta)].
+def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level=0.0, lead=None, tail=None):
+    """still: (kontrollregister, pulsbredd, cutoff, filterval, filterläge ...). sweeps: [(axel, lägsta, högsta)], ett makro var:
+    pulsbredd, filter, den styrande stämmans avstånd i halvtoner (RING, SYNC) eller brus i stället för tonen (NOISY).
     level: volym i dB jämfört med SID:en.
-    lead: (från, till, kontrollregister, pulsbredd, ton) när en annan vågform hörs under de sekunderna av anslaget."""
+    lead: (från, till, kontrollregister, pulsbredd, ton) när en annan vågform hörs under de sekunderna av anslaget.
+    tail: så många sekunder hinner en släppt ton klinga i låten innan stämman tar nästa ton."""
     data = Path(template).read_bytes()
     at = data.find(b"<?xml")
     if at < 0:
@@ -73,26 +78,36 @@ def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level
               "a_env1_sustain": (sr >> 4) / 15, "a_env1_release": _log2(_seconds(sr & 15, clock, FALL)),
               "a_env1_decay_shape": 2, "a_env1_release_shape": 2, "a_vca_level": float(level - LOUDER[bool(m8580)]),
               "a_vca_velsense": -12.0}
-    routes, extra = {}, {"a_pitch": 'extend_range="1"'}           # tolv gånger större område, se PITCH_REACH
+    if tail is not None:                                 # synten klipps inte av nästa ton. Efter halva tiden återstår en tiondel
+        values["a_env1_release"] = min(values["a_env1_release"], _log2(2 * (tail + 0.05)))
+    routes, extra = defaultdict(str), {"a_pitch": 'extend_range="1"'}           # tolv gånger större område, se PITCH_REACH
     if ctrl & 0x80:
         values.update(a_mute_o1=1, a_mute_noise=0)
     else:
         for old, new in zip((values, extra), _tone(1, ctrl, pw)):
             old.update(new)
-    if lead and not ctrl & 0x80:                         # LFO 1 som envelope byter vågform under anslaget
+    tone = "a_level_o1"
+    ring = any(s[0] == RING for s in sweeps) and ctrl & 0xF0 == 0x10
+    if ring:                                             # triangeln gånger en fyrkant med den styrande stämmans ton
+        for old, new in zip((values, extra), _tone(2, 0x40, 2048)):
+            old.update(new)
+        values.update(a_mute_o1=1, a_mute_ring12=0)
+        tone = "a_level_ring12"
+    if lead and not (ring and not lead[2] & 0x80) and not ctrl & 0x80:                         # LFO 1 som envelope byter vågform under anslaget
         start, stop, other, width, midi = lead
         if other & 0x80:
             values.update(a_mute_noise=0, a_level_noise=0.0, a_noisecol=float(np.interp(midi, *NOISE)))
-            routes["a_level_noise"] = _route(LFO1, 1)
+            routes["a_level_noise"] += _route(LFO1, 1)
         else:
             for old, new in zip((values, extra), _tone(2, other, width)):
                 old.update(new)
             values.update(a_mute_o2=0, a_level_o2=0.0)
-            routes["a_level_o2"] = _route(LFO1, 1)
-        values["a_level_o1"] = 1.0
-        routes["a_level_o1"] = _route(LFO1, -1)
+            routes["a_level_o2"] += _route(LFO1, 1)
+        values[tone] = 1.0
+        routes[tone] += _route(LFO1, -1)
         values.update(a_lfo0_shape=ENVELOPE, a_lfo0_unipolar=1, a_lfo0_delay=_log2(start) if start else -8.0, a_lfo0_attack=-8.0,
-                      a_lfo0_hold=_log2(stop - start), a_lfo0_decay=-8.0, a_lfo0_sustain=0.0, a_lfo0_release=-8.0)
+                      a_lfo0_hold=_log2(stop - start - 2 ** -7),     # upp och ner tar 4 ms var
+                      a_lfo0_decay=-8.0, a_lfo0_sustain=0.0, a_lfo0_release=5.0)      # 5 = fortsätt även när tonen släpps
     kind = next((FILTERS[k] for k in FILTERS if mode & k), None)
     if res & 8 and kind:
         values.update(a_filter1_type=kind, a_filter1_cutoff=_semitones(cut, m8580),
@@ -102,14 +117,25 @@ def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level
     labels = {}
     for i, (axis, lo, hi) in enumerate(sweeps):
         if axis == 0 and ctrl & 0x40 and not ctrl & 0x80:
-            key, a, b = "a_osc1_param1", lo / 4096, hi / 4096
+            ends = [("a_osc1_param1", lo / 4096, hi / 4096)]
         elif axis == 1 and "a_filter1_type" in values:
-            key, a, b = "a_filter1_cutoff", _semitones(lo, m8580), _semitones(hi, m8580)
+            ends = [("a_filter1_cutoff", _semitones(lo, m8580), _semitones(hi, m8580))]
+        elif axis == RING and ring:
+            ends = [("a_osc2_pitch", lo / 12, hi / 12)]
+            extra["a_osc2_pitch"] = 'extend_range="1"'
+        elif axis == SYNC and not ctrl & 0x80:           # tonen blir den styrande stämmans, klangen den egna
+            ends = [("a_osc1_pitch", lo / 12, hi / 12), ("a_osc1_param4", -lo, -hi)]
+            extra["a_osc1_pitch"] = 'extend_range="1"'
+        elif axis == NOISY and not ctrl & 0x80:
+            ends = [("a_level_noise", 0.0, 1.0), (tone, 1.0, 0.0)]
+            values["a_mute_noise"] = 0
+            values.setdefault("a_noisecol", float(np.interp(lo, *NOISE)))
         else:
             continue
-        values[key] = a
-        routes[key] = _route(MACRO + i, b - a)
-        labels[i] = "Filter cutoff" if axis else "Pulse width"
+        for key, a, b in ends:
+            values[key] = float(max(a, 0) if key == "a_osc1_param4" else a)
+            routes[key] += _route(MACRO + i, b - a)
+        labels[i] = LABELS[axis]
     for key, v in values.items():
         kind, text = ("0", str(v)) if isinstance(v, int) else ("2", f"{v:.14f}")
         found = re.search(rf"<{key} [^>]*?/>", xml)

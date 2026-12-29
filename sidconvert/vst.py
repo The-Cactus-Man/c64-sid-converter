@@ -33,7 +33,38 @@ def _controls(ins, log, m8580):
             lo, hi = (float(x) for x in np.percentile(v[held & ~np.isnan(v)], (2, 98)))
             if hi > lo:
                 out.append((w.axis, lo, hi, w.name, np.clip((filled - lo) / (hi - lo), 0, 1)))
-    return still, out
+    return still, out + _partners(ins, still, log)
+
+
+def _partners(ins, still, log):
+    """Ringmodulering, sync och brus som återkommer i tonen, som _controls ger svepen."""
+    regs = np.asarray(log.regs).astype(int)
+    main, size = still[0] & 0xF0, len(regs)
+    apart, noisy, total, pitches = np.full(size, np.nan), np.zeros(size), 0, []
+    if not main or main & 0x80:
+        return []
+    kind = surge.SYNC if still[0] & 2 else surge.RING if still[0] & 4 and main == 0x10 else None
+    first = lead(ins, still, log.clock, 1)
+    skip = range(round(first[0]), round(first[1])) if first else ()
+    for n in ins.notes:
+        f = np.arange(n.start, min(n.end, size))
+        own, other = (regs[f, v * 7] + 256 * regs[f, v * 7 + 1] for v in (n.voice, (n.voice - 1) % 3))
+        ctrl = regs[f, n.voice * 7 + 4]
+        ok = (ctrl & (2 if kind == surge.SYNC else 4) > 0) & (ctrl & 0xF0 == main) & (own > 0) & (other > 0)
+        apart[f[ok]] = np.clip(12 * np.log2(other[ok] / own[ok]), -60, 60)
+        hit = [k for k in np.flatnonzero(ctrl & 0xF0 == 0x80) if k not in skip]
+        noisy[f[hit]] = 1
+        pitches += [69 + 12 * np.log2(max(x, 1) * log.clock / 2 ** 24 / 440) for x in own[hit]]
+        total += len(f)
+    out, known = [], np.flatnonzero(~np.isnan(apart))
+    if kind is not None and len(known) > 0.4 * total:              # en kort modulering i anslaget räknas inte
+        filled = apart[known[np.clip(np.searchsorted(known, np.arange(size), "right") - 1, 0, None)]]
+        lo, hi = float(filled.min()), max(float(filled.max()), float(filled.min()) + 1)
+        out.append((kind, lo, hi, surge.LABELS[kind], (filled - lo) / (hi - lo)))
+    if noisy.sum() > 0.03 * total:
+        mid = float(np.median(pitches))
+        out.append((surge.NOISY, mid, mid, surge.LABELS[surge.NOISY], noisy))
+    return out
 
 
 def lead(ins, still, clock, fps):
@@ -58,6 +89,11 @@ def real_pitch(n):
     else:
         out = np.array(n.curve[:size], float) if n.curve is not None and len(n.curve) else np.full(size, float(n.segments[0].pitch))
     return np.r_[out, np.full(size - len(out), out[-1])] if len(out) < size else out
+
+
+def tail(notes, fps):
+    """Hur länge de flesta släppta toner hinner klinga innan stämman tar nästa ton, i sekunder."""
+    return float(np.percentile([max(0, n.end - n.gate_off) for n in notes], 75)) / fps
 
 
 def loudness(notes, instruments, frames, fps, clock):
@@ -288,7 +324,8 @@ def export(song, sidlog, path, m8580=False):
             c.lane = index
         still, controls = _controls(ins, sidlog, m8580)
         fxp = surge.patch(ins.name, still, ins.ad, ins.sr, sidlog.clock, m8580, [c[:3] for c in controls],
-                          level=20 * float(np.log10(gain)), lead=lead(ins, still, sidlog.clock, song.fps))
+                          level=20 * float(np.log10(gain)), lead=lead(ins, still, sidlog.clock, song.fps),
+                          tail=tail(ch["notes"], song.fps))
         instruments[index] = _instrument(ins.name, surge.plugin(fxp))
         volume = loudness(ch["notes"], song.instruments, len(away), song.fps, sidlog.clock)
         lanes.append((name, _device(index, "Surge XT", controls), away, volume, controls))

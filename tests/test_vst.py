@@ -1,3 +1,4 @@
+import re
 import unittest
 import xml.etree.ElementTree as tree
 
@@ -84,6 +85,33 @@ class VstTest(unittest.TestCase):
         tree.fromstring(text)
         self.assertIn('<a_mute_noise type="0" value="0"', text)
         self.assertIn('<modrouting source="17" depth="-1.000000"', text)
+
+    @unittest.skipUnless(surge.TEMPLATE.exists(), "Surge XT is not installed")
+    def test_release_is_no_longer_than_in_the_song(self):
+        def release(sr, tail):
+            data = surge.patch("t", (0x11, 0, 0, 0, 0), 0x0F, sr, 985248, False, tail=tail)
+            return 2 ** float(re.search(rb'<a_env1_release [^>]*value="([^"]*)"', data).group(1))
+        self.assertAlmostEqual(release(0xFF, 0.06), 0.22, 3)
+        self.assertAlmostEqual(release(0xF0, 5.0), release(0xF0, None), 6)          # kort release rörs inte
+
+    @unittest.skipUnless(surge.TEMPLATE.exists(), "Surge XT is not installed")
+    def test_noise_plays_on_when_the_note_is_released(self):
+        data = surge.patch("t", (0x41, 1024, 0, 0, 0), 0x06, 0x4B, 985248, False, lead=(0.02, 0.06, 0x81, 2048, 60))
+        self.assertIn(b'<a_lfo0_release type="2" value="5.0', data)
+
+    @unittest.skipUnless(surge.TEMPLATE.exists(), "Surge XT is not installed")
+    def test_ring_sync_and_noise_follow_a_macro(self):
+        def text(ctrl, sweeps):
+            data = surge.patch("t", (ctrl, 1024, 0, 0, 0), 0x06, 0x4B, 985248, False, sweeps)
+            xml = data[data.find(b"<?xml"):].decode()
+            tree.fromstring(xml)
+            return xml
+        ring = text(0x15, [(surge.RING, -24, 0)])
+        self.assertIn('<a_mute_ring12 type="0" value="0"', ring)
+        self.assertRegex(ring, r'<a_osc2_pitch [^>]*value="-2\.0+"[^>]*><modrouting source="7" depth="2\.0+"')
+        sync = text(0x43, [(surge.SYNC, -24, 0)])
+        self.assertRegex(sync, r'<a_osc1_param4 [^>]*value="24\.0+"[^>]*><modrouting source="7" depth="-24\.0+"')
+        self.assertRegex(text(0x11, [(surge.NOISY, 60, 60)]), r'<a_level_noise [^>]*value="0\.0+"[^>]*><modrouting source="7" depth="1\.0+"')
 
     def test_steady_sound_has_no_lead(self):
         ins = Instrument("pulse", 0x06, 0x4B, False, [(0x41, 1024, 0, 0, 0x0F, 5000)] * 12)

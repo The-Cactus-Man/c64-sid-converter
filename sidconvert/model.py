@@ -14,6 +14,8 @@ class Segment:
     slide: float = 0.0         # halvtoner som tonen glider under segmentet
     arp: tuple = ()            # extra halvtoner över pitch
     chords: list | None = None   # arpeggio som rör sig: (grundton, tillägg) för varje bildruta
+    tones: object = field(default=None, repr=False)   # samma toner med exakt tonhöjd, lägst först, per bildruta
+    bend: bool = False         # tonen rör sig långsamt utan att vara ett rent glid: följ kurvan
 
 
 @dataclass
@@ -32,7 +34,10 @@ class Note:
     curve: object = field(default=None, repr=False)   # tonhöjd per bildruta från start
     level: float = 1.0         # volym fram till level_to
     level_to: int = 0
+    gain: float = 1.0          # hela tonens volym mot instrumentets
     ghost: bool = False        # andra tonen när stämman växlar mellan två kurvor varannan ruta
+    env: tuple = ()            # tonens egen (AD, SR) när den skiljer sig från instrumentets
+    raw: object = field(default=None, repr=False)     # för en sådan ton: verklig tonhöjd per bildruta, med växlingen kvar
 
 
 @dataclass
@@ -65,7 +70,8 @@ class Song:
     length: int = 0            # låtens längd i bildrutor
     ending: str = ""           # varför låten slutar där den gör
     loop_step: int | None = None  # steg att gå tillbaka till
-    layout: str = "voice"      # "voice" = ett spår per SID-stämma, "sound" = ett per ljudfamilj
+    layout: str = "voice"      # "voice" = ett spår per SID-stämma, "instrument" = ett per instrument, "sound" = ett per ljudfamilj
+    sweeps: bool = True        # svep i pulsbredd och filter som automation, i format som kan det
     instruments: list = field(default_factory=list)
 
     @property

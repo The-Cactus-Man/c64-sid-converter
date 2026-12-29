@@ -1,6 +1,6 @@
 # C64 SID Converter
 
-Converts Commodore 64 SID music to tracker modules (`.xm`) that you can actually edit.
+Converts Commodore 64 SID music to tracker modules (`.xm`) and Renoise songs (`.xrns`) that you can actually edit.
 
 The goal is not a module that sounds exactly like the SID file. The goal is to carry over the **notes and effects**, so
 that a tune can be replayed and remixed with other instruments. It is made with [Renoise](https://www.renoise.com/) in
@@ -23,7 +23,10 @@ This writes `tune.xm`, a reference recording of the original (`tune_original.wav
 | `-s 2` | convert subtune 2 |
 | `--seconds 180` | maximum length |
 | `--no-wav` | skip the reference recordings |
-| `--layout sound` | one track per sound instead of one per SID voice |
+| `-f xrns` | write a Renoise song instead of XM (`both` writes both). Fades are smooth, slides and arpeggios can play at the same time, and pulse width and filter sweeps become automation |
+| `--no-sweeps` | leave out all macro automation from the `.xrns`, so that more patterns repeat |
+| `--layout instrument` | one track per instrument instead of one per SID voice, handy for remixing. An instrument that plays in several voices at once gets an extra track |
+| `--layout sound` | one track per kind of sound (same waveform and envelope) |
 | `--songlengths FILE` | path to `Songlengths.md5` |
 
 The tune ends where it loops or goes silent. If it does neither, the length is looked up in `Songlengths.md5` from the
@@ -35,7 +38,8 @@ analysed.
 
 - **In the patterns:** notes, note-offs, slides, vibrato, arpeggios and fades (written as volume values, one per row).
 - **In the instruments:** the ADSR envelope and a short, static waveform. Drums and sound effects are short recordings.
-- **Not included:** pulse width and filter sweeps, since XM has no effects for them.
+- **Pulse width and filter sweeps** are left out of XM, which has no effects for them. In `.xrns` they are automation curves on the instrument macros "Pulse width" and "Filter cutoff", which blend between two or more plain samples. If you swap the instrument, link the macro to whatever you like in the new one. Sweeps that this kind of blend cannot follow well are left out.
+- **One voice playing two pitches by turns**, switching every frame, becomes one note in `.xrns`, with the switching as automation of the macro "Pitch" (0.5 = no change, full range = ±96 semitones). In XM, and with `--no-sweeps`, it becomes two notes in separate channels.
 
 One tick is one SID frame, so arpeggios and slides run at their original speed. The BPM is therefore usually 125 and does
 not show the musical tempo.
@@ -47,8 +51,8 @@ middle of a note. If you replace an instrument, replace its `held` version too.
 
 - Tunes for more than one SID chip and tunes written in BASIC are not supported.
 - RSID tunes run on a small built-in C64 emulation without badlines, so some may not work.
-- An XM cell only holds one effect, so an effect is occasionally left out. The program tells you when that happens.
-- `.xrns` and `.mid` export are planned.
+- An XM cell only holds one effect (`.xrns` has no such limit), so an effect is occasionally left out. The program tells you when that happens.
+- `.xrns` export is new and only tested with Renoise 3.5.3. `.mid` export is planned.
 
 ## How it works
 

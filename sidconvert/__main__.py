@@ -6,11 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__, songlengths
+from . import __version__, songlengths, xm, xrns
 from .analyze import analyze
 from .render import render_log
 from .sidfile import SidFile, capture
-from .xm import LOST, export
+from .xm import LOST
 
 
 def write_wav(path, x, rate=44100):
@@ -30,8 +30,13 @@ def main():
     ap.add_argument("-s", "--song", type=int, help="subtune number (1 = first)")
     ap.add_argument("--seconds", type=float, help="maximum length; overrides Songlengths.md5")
     ap.add_argument("--songlengths", help="path to HVSC's Songlengths.md5")
-    ap.add_argument("--layout", choices=("voice", "sound"), default="voice",
-                    help="voice: one track per SID voice (default), sound: one track per sound")
+    ap.add_argument("--layout", choices=("voice", "instrument", "sound"), default="voice",
+                    help="voice: one track per SID voice (default), instrument: one track per instrument, "
+                         "handy for remixing, sound: one track per kind of sound")
+    ap.add_argument("-f", "--format", choices=("xm", "xrns", "both"), default="xm",
+                    help="xm (default), xrns: Renoise song, or both")
+    ap.add_argument("--no-sweeps", action="store_true",
+                    help="xrns: leave out macro automation (pulse width, filter and pitch), so that more patterns repeat")
     ap.add_argument("--no-wav", action="store_true", help="skip the reference recordings")
     a = ap.parse_args()
     try:
@@ -47,13 +52,18 @@ def main():
         if song.ending == "given length":
             song.ending = source
         song.layout = a.layout
+        song.sweeps = not a.no_sweeps
         out = Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
         base = Path(a.sid).stem + (f"_{a.song}" if a.song else "")
-        info = export(song, log, out / f"{base}.xm", sid.model8580)
+        for ext, writer in (("xm", xm), ("xrns", xrns)):
+            if a.format in (ext, "both"):
+                info = writer.export(song, log, out / f"{base}.{ext}", sid.model8580)
     except (ValueError, RuntimeError, OSError) as e:
         sys.exit(f"Error: {e}")
     print(f"{sid.title} - {sid.author} ({sid.released})")
+    if sid.songs > 1:
+        print(f"Song {a.song or sid.start} of {sid.songs}; choose another with -s")
     loop = f"ends by: {song.ending}" if song.loop_step is None else f"loops to {(song.to_frame(song.loop_step) - song.offset) / song.fps:.1f} s"
     print(f"Length {song.length / song.fps:.1f} s, {loop}, grid {song.grid:.2f} frames")
     notes = info.pop("notes")

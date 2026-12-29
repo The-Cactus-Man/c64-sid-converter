@@ -97,7 +97,25 @@ def fade_in(x, rate):
     return x
 
 
-def plain(prog, attack):
+def usual(ins, log, wave):
+    """(pulsbredd, cutoff) i det vanligaste läget medan instrumentets alla toner ljuder. Svepen löper ofta fritt
+    från ton till ton, så en enskild ton kan ligga i ett ovanligt läge. None om vågformen aldrig ljuder."""
+    pw, cut = [], []
+    for n in (ins.source or ins).notes:
+        x = log.regs[n.start:max(n.gate_off, n.start + 1)].astype(int)
+        o = 7 * n.voice
+        x = x[x[:, o + 4] & 0xF6 == wave]
+        pw.append(x[:, o + 2] | (x[:, o + 3] & 15) << 8)
+        cut.append(x[:, 21] & 7 | x[:, 22] << 3)
+    pw, cut = np.concatenate(pw), np.concatenate(cut)
+    if not len(pw):
+        return None
+    if wave & 0xF0 == 0x40:
+        pw = np.minimum(pw, 4096 - pw)                # 30 och 70 procent är samma klang
+    return int(np.median(pw)), int(np.median(cut))
+
+
+def plain(prog, attack, ins, log, at=None):
     """Kort och enkel klang: anslagets rutor, sedan en stillastående vågform. Svep i pulsbredd och filter
     tas inte med, för de skulle ligga fastlåsta i samplingen."""
     waves = [c & 0xF6 for c, *_ in prog]
@@ -109,15 +127,17 @@ def plain(prog, attack):
            [x for x in prog if x[0] & 0x70 and not x[0] & 0x80] or prog[-1:]
     wave = max({x[0] & 0xF6 for x in rest}, key=[x[0] & 0xF6 for x in rest].count)
     rest = [x for x in rest if x[0] & 0xF6 == wave]
-    pw = int(np.median([x[1] for x in rest]))
+    pw, cut = at or usual(ins, log, wave) or (int(np.median([x[k] for x in rest])) for k in (1, 2))
     if wave & 0x40:
         pw = min(3840, max(256, pw))
-    still = (wave | 1, pw, int(np.median([x[2] for x in rest])), *rest[0][3:])
+    still = (wave | 1, pw, cut, *rest[0][3:])
     return prog[:lead] + [still] * 8
 
 
-def tone_sample(prog, midi, log, m8580, attack=0):
-    prog = plain(prog, attack)
+def tone_sample(ins, midi, log, m8580, at=None):
+    """at: (pulsbredd, cutoff) för den stillastående klangen, annars det vanligaste läget."""
+    attack = ins.attack
+    prog = plain(ins.program, attack, ins, log, at)
     freq = int(round(440 * 2 ** ((midi - 69) / 12) * 2 ** 24 / log.clock))
     hz = freq * log.clock / 2 ** 24
     n = 64
@@ -222,7 +242,7 @@ def digi_sample(w, a, b, log, m8580, rate=44100):
     return fade_in(x, rate)
 
 
-def instrument_samples(ins, log, m8580, step=3, max_samples=16):
+def instrument_samples(ins, log, m8580, step=3, max_samples=16, at=None):
     if ins.digi:
         out = [Sample(x, 44100, key, key, key, None) for key, x in ins.kit]
         out[0].lo, out[-1].hi = 0, 127
@@ -240,7 +260,7 @@ def instrument_samples(ins, log, m8580, step=3, max_samples=16):
     out = []
     for z in range(lo, hi + 1, step):
         root = min(z + step // 2, hi)
-        x, rate, loop = tone_sample(ins.program, root, log, m8580, ins.attack)
+        x, rate, loop = tone_sample(ins, root, log, m8580, at)
         out.append(Sample(x, rate, root, z, z + step - 1, loop))
     out[0].lo, out[-1].hi = 0, 127
     return out

@@ -12,6 +12,9 @@ KEYOFF = 97
 LOST = "lost notes"
 
 
+PATTERN = 64                   # rader per mönster
+
+
 def tempo(song):
     """Rader per rutnätssteg, speed och BPM. En tick ska vara en bildruta på SID:en,
     för arpeggion, glid och toningar stegar per tick och ska gå lika fort som i originalet."""
@@ -40,10 +43,18 @@ def tempo(song):
 
 
 class Cell:
-    __slots__ = ("note", "inst", "vol", "fx", "arg")
+    """fade och start används bara av format som kan tona mjukt: ändringen under raden respektive volymen
+    vid anslaget, i 1/256. Där fade är satt ersätter den vol."""
+    __slots__ = ("note", "inst", "vol", "fx", "arg", "fade", "start", "more")
 
     def __init__(self):
         self.note = self.inst = self.vol = self.fx = self.arg = 0
+        self.fade = self.start = None
+        self.more = []                                   # fler effekter på raden: [(fx, arg), ...]
+
+    def bends(self):
+        """Sant om något redan styr tonhöjden: glid, bunden ton, vibrato eller finjustering."""
+        return any(f in (1, 2, 3, 4) or f == 0xE and a >> 4 in (1, 2) for f, a in [(self.fx, self.arg), *self.more])
 
     def key(self):
         return self.note, self.inst, self.vol, self.fx, self.arg
@@ -58,12 +69,15 @@ def allocate_channels(song):
 
     voice: ett spår per SID-stämma. Nästa ton stoppar den förra, precis som i SID:en. Den andra
            tonen i en dubbelton får ett eget spår.
-    sound: ett spår per ljudfamilj; fler bara om den ljuder i flera stämmor samtidigt."""
+    instrument: ett spår per instrument, för den som vill byta ut eller tysta ett i taget.
+    sound: ett spår per ljudfamilj.
+    I de två sista blir det fler spår bara när samma ljud spelas i flera stämmor samtidigt."""
     chans = []
     families = {}
     for ins in song.instruments:
         for n in ins.notes:
-            key = ins.family if song.layout == "sound" else (n.ghost, 0 if n.ghost else n.voice)
+            key = (n.inst if song.layout == "instrument" else ins.family if song.layout == "sound"
+                   else (n.ghost, 0 if n.ghost else n.voice))
             families.setdefault(key, []).append(n)
     if song.layout == "voice":
         families = dict(sorted(families.items()))
@@ -79,8 +93,6 @@ def allocate_channels(song):
             c["notes"].append(n)
             c["end"] = n.end
         chans += mine
-    if len(chans) > 32:
-        raise ValueError(f"needs {len(chans)} channels, XM has 32")
     return chans
 
 
@@ -88,21 +100,41 @@ def release_matters(ins, clock):
     return not (ins.sr >> 4 == 0 and (ins.ad & 15) == (ins.sr & 15))
 
 
-def build_patterns(song, chans, clock):
-    """Mönster om 64 rader. Där toner annars skulle krocka får just de mönstren fler rader och
+def arpeggio_line(s):
+    """Ett rörligt arpeggio som (toner per ruta, nummer på läget per ruta). Läget byts vid hopp; mellan hoppen
+    glider tonerna. Lägen på några få rutor är bara övergångar."""
+    tones = s.tones.copy()
+    cuts = [0, *(np.flatnonzero((np.abs(np.diff(tones, axis=0)) > 0.9).any(axis=1)) + 1).tolist(), len(tones)]
+    parts = [(a, b) for a, b in zip(cuts, cuts[1:]) if b - a > 3] or [(0, len(tones))]
+    where = np.zeros(len(tones), int)
+    for i, (a, b) in enumerate(parts):
+        e = parts[i + 1][0] if i + 1 < len(parts) else len(tones)
+        tones[b:e] = tones[b - 1]
+        where[a:e] = i
+        for k in range(tones.shape[1]):               # ett par varv i snitt: små svängningar är inte glid
+            pad = np.pad(tones[a:e, k], 4, mode="edge")
+            tones[a:e, k] = np.convolve(pad, np.ones(9) / 9, "valid")
+    tones[:parts[0][0]] = tones[parts[0][0]]
+    return tones, where
+
+
+def build_patterns(song, chans, clock, rich=False):
+    """rich: formatet klarar flera effekter på samma rad (Cell.more).
+
+    Mönster om 64 rader. Där toner annars skulle krocka får just de mönstren fler rader och
     lägre speed (Fxx); BPM och takt är desamma i hela låten."""
     fpr, speed, bpm = tempo(song)
-    base = _build_rows(song, chans, clock, fpr, speed, bpm)
+    base = _build_rows(song, chans, clock, fpr, speed, bpm, rich)
     rows, lost = base[0], base[1]
     fine = {}
     if lost:
         for f in (2, 3, 4, 6):
             if speed % f == 0 and speed // f >= 2:   # effekter behöver minst två ticks
-                fine[f] = _build_rows(song, chans, clock, fpr / f, speed // f, bpm)
+                fine[f] = _build_rows(song, chans, clock, fpr / f, speed // f, bpm, rich)
     loop_row = round((song.loop_step or 0) * song.grid / fpr)
     out, start, r = [], 0, 0
     while r < len(rows):
-        e = min(r + 64, len(rows))
+        e = min(r + PATTERN, len(rows))
         if r < loop_row < e:                      # slingan ska börja på rad 0
             e = loop_row
         if r == loop_row:
@@ -130,7 +162,7 @@ def build_patterns(song, chans, clock):
     return [rw for rw, _, _ in out], start, fpr, speed, bpm, sorted(speeds), notes
 
 
-def _build_rows(song, chans, clock, fpr, speed, bpm):
+def _build_rows(song, chans, clock, fpr, speed, bpm, rich=False):
     total = max(1, math.ceil(song.steps * song.grid / fpr - 0.01))
     rows = [[Cell() for _ in chans] for _ in range(total)]
     log, lost = defaultdict(int), []
@@ -166,12 +198,13 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
         if faint <= max(gate, 2):
             if (t <= 1 or t == speed - 1) and off(near):
                 return
-            if not rows[r][ci].fx and not rows[r][ci].arg:
+            free = not rows[r][ci].fx and not rows[r][ci].arg
+            if free or rich and not (r > r0 and rows[r][ci].note):   # en bunden ton får inte klippas
                 fx(r, 0x14, t)
                 return
             if off(near):
                 return
-        base = round(64 * n.level)
+        base = round(64 * n.level * n.gain)
 
         def want(frame):
             if frame <= n.gate_off:
@@ -179,7 +212,7 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
             held = envelope.level_at(on, (frame - n.start) / song.fps)
             return base * min(1.0, envelope.level_at(rel, (frame - n.gate_off) / song.fps) / max(held, 1))
 
-        now = base
+        now, soft = base, 4 * base
         for x in range(r, min(last[0] + (last[1] > 0), total)):
             c = rows[x][ci]
             if x > r0 and (x in starts or c.inst or c.note == KEYOFF):
@@ -195,27 +228,38 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
                         break
                     if d.fx in (0, 1, 2, 3, 4):
                         d.note = d.fx = d.arg = d.vol = 0
+                        d.more = []
                 stop(x, ci)
                 break
             if c.vol:
                 continue
+            after = round(4 * want(min(f0 + fpr, n.end)))
+            c.fade, soft = after - soft, after
             # utskriven volym: Renoise tappar volymkolumnens toningar (6x) när en XM läses in
             flat = round(float(goal.mean()))
             if x > r0 and flat < now:
                 c.vol, now = 0x10 + flat, flat
 
     def write_level(n, ins, ci, starts, first):
-        """Skriv hela volymförloppet från raden first, där varianten med jämn volym har tagit över."""
-        on = envelope.gate_on(ins.ad, ins.sr, clock)
+        """Skriv hela volymförloppet från raden first, där varianten med jämn volym har tagit över. En ton med egen
+        volymkurva (n.env) skrivs i förhållande till instrumentets."""
+        ad, sr = n.env or (ins.ad, ins.sr)
+        on, below = envelope.gate_on(ad, sr, clock), envelope.gate_on(ins.ad, ins.sr, clock)
         gate = (n.gate_off - n.start) / song.fps
-        rel = envelope.release(ins.sr, envelope.level_at(on, gate), clock)
-        last, now = pos(n.end), None
+        rel = envelope.release(sr, envelope.level_at(on, gate), clock)
+        last, now, soft = pos(n.end), None, None
+
+        def level_from(frame):
+            t = max(0.5 if n.env else 0, frame - n.start) / song.fps
+            level = envelope.level_at(on, t) if t <= gate else envelope.level_at(rel, t - gate)
+            full = max(envelope.level_at(below, t), 1) if n.env else 255
+            return n.level * n.gain * min(1.0, level / full)
+
         for x in range(first, min(last[0] + (last[1] > 0), total)):
             c = rows[x][ci]
-            if x in starts:
+            if x in starts and x > first:
                 break
-            t = (song.to_frame((x + 0.5) * fpr / song.grid) - n.start) / song.fps
-            level = round(64 * n.level / 255 * (envelope.level_at(on, t) if t <= gate else envelope.level_at(rel, t - gate)))
+            level = round(64 * level_from(song.to_frame((x + 0.5) * fpr / song.grid)))
             if level <= 3:
                 for y in range(x, min(last[0] + (last[1] > 0), total)):
                     if y not in starts:
@@ -223,6 +267,10 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
                         d.note = d.inst = d.vol = d.fx = d.arg = 0
                 stop(x, ci)
                 break
+            if c.inst or soft is None:
+                c.start = soft = round(256 * level_from(song.to_frame(x * fpr / song.grid)))
+            after = round(256 * level_from(song.to_frame((x + 1) * fpr / song.grid)))
+            c.fade, soft = after - soft, after
             if c.inst or level != now:                        # ett anslag återställer volymen
                 c.vol, now = 0x10 + level, level
 
@@ -238,6 +286,9 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
         def fx(r, code, arg):
             if r < total and not rows[r][ci].fx and not rows[r][ci].arg:
                 rows[r][ci].fx, rows[r][ci].arg = code, arg
+                return True
+            if rich and r < total and not (code in (1, 2, 3, 4) and rows[r][ci].bends()):
+                rows[r][ci].more.append((code, arg))
                 return True
             log["effects that did not fit"] += 1
             return False
@@ -256,21 +307,22 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
             if t0:
                 fx(r0, 0xE, 0xD0 | t0)
             rend = pos(n.end)[0]
+            if n.level * n.gain < 0.99:
+                c.vol = 0x10 + round(64 * n.level * n.gain)
             if n.level < 1:                                   # två toner delar på stämman
-                c.vol = 0x10 + round(64 * n.level)
                 r = pos(n.level_to)[0]
                 if r0 < r < min(rend, total) and not n.ghost:
-                    rows[r][ci].vol = 0x50
+                    rows[r][ci].vol = 0x10 + round(64 * n.gain)
             prev = n.segments[0].pitch
             for k, s in enumerate(n.segments):
                 (a, ta), (b, tb) = pos(s.start), pos(s.end)
                 a, b = a + (ta * 2 >= speed), b + (tb * 2 >= speed)
-                if k and (s.pitch != prev or n.segments[k - 1].slide) and r0 < a < min(rend, total) and a not in starts and not s.slide:
+                if k and (s.pitch != prev or n.segments[k - 1].slide or n.segments[k - 1].bend) and r0 < a < min(rend, total) and a not in starts and not s.slide:
                     if not rows[a][ci].note:
                         rows[a][ci].note = xm_note(s.pitch)
                         fx(a, 3, 0xFF)
                 prev = s.pitch
-                if s.slide and b > a:
+                if (s.slide or s.bend) and b > a:
                     now = float(n.curve[s.start - n.start])
                     for r in range(a, min(b, total)):         # följ kurvan rad för rad
                         f = min(s.end - 1, song.to_frame((r + 1) * fpr / song.grid)) - n.start
@@ -278,7 +330,37 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
                         amt = min(255, round(abs(want - now) * 16 / (speed - 1)))
                         if amt and (r not in starts or r == r0) and fx(r, 1 if want > now else 2, amt):
                             now += math.copysign(amt * (speed - 1) / 16, want - now)
-                if s.chords:
+                if s.chords and rich:
+                    tones, where = arpeggio_line(s)
+                    at, now = None, float(s.pitch)
+                    for r in range(max(a, r0), min(b, total)):
+                        if r != r0 and r in starts:
+                            break
+                        f0, f1 = (min(max(round(song.to_frame(x * fpr / song.grid)) - s.start, 0), len(tones) - 1)
+                                  for x in (r, r + 1))
+                        mid, cell, begin = (f0 + f1) // 2, rows[r][ci], now
+                        if where[mid] != at:
+                            tone = round(float(tones[max(f0, int(np.argmax(where == where[mid]))), 0]))
+                            if r == r0 or cell.note and cell.note != KEYOFF:
+                                cell.note = xm_note(tone)
+                            elif tone != round(now):          # nytt läge: bind över, inget nytt anslag
+                                cell.note = xm_note(tone)
+                                fx(r, 3, 0xFF)
+                            at, now = where[mid], float(tone)
+                            begin = now
+                        if not cell.bends():
+                            want = float(tones[f1 if where[f1] == at else mid, 0])
+                            amt = min(255, round(abs(want - now) * 16 / (speed - 1)))
+                            if abs(want - now) > 0.25 and amt and fx(r, 1 if want > now else 2, amt):
+                                now += math.copysign(amt * (speed - 1) / 16, want - now)
+                        here = tones[f0:max(f1, f0 + 1)][where[f0:max(f1, f0 + 1)] == at]
+                        gaps = np.median(here if len(here) else tones[mid:mid + 1], axis=0) - (begin + now) / 2
+                        off = sorted({round(float(x)) for x in gaps} - {0})
+                        off = [x for x in off if 0 < x <= 15][:2]
+                        if off:
+                            x, y = (off + [0])[:2]
+                            fx(r, 0, x << 4 | y)
+                elif s.chords:
                     now, stepped = s.pitch, None
                     for r in range(max(a, r0), min(b, total)):
                         f = round(song.to_frame((r + 0.5) * fpr / song.grid)) - s.start
@@ -304,7 +386,9 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
                             # fyra toner ryms inte i 0xy: växla mellan de två nedre och de två övre
                             x, y = (tuple(s.arp[r % 2:] if len(s.arp) > 2 else s.arp) + (0,))[:2]
                             fx(r, 0, x << 4 | y)
-            if id(n) not in held_notes and n.gate_off < n.end and not ins.drum and release_matters(ins, clock):
+            if n.env and not ins.drum:
+                write_level(n, ins, ci, starts, r0)
+            elif id(n) not in held_notes and n.gate_off < n.end and not ins.drum and release_matters(ins, clock):
                 let_go(n, ins, ci, starts, fx)
             # stämman tas över av ett annat instrument: tysta svansen
             if rend < total:
@@ -317,7 +401,11 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
             if n.vib_depth >= 0.06:
                 if abs(n.vib_shift) > 0.1 and not c.fx and not c.arg:
                     # vibratot svänger inte kring tonen: finjustera mittpunkten
-                    c.fx, c.arg = 0xE, (0x10 if n.vib_shift > 0 else 0x20) | min(15, round(abs(n.vib_shift) * 16))
+                    amt = round(abs(n.vib_shift) * 16)
+                    if amt > 15:                              # ryms inte i ett fint steg: glid dit under första raden
+                        c.fx, c.arg = 1 if n.vib_shift > 0 else 2, round(amt / (speed - 1))
+                    else:
+                        c.fx, c.arg = 0xE, (0x10 if n.vib_shift > 0 else 0x20) | amt
                 tpr = fpr / speed
                 x = min(15, max(1, round(64 / (n.vib_period / tpr) * speed / (speed - 1))))
                 y = min(15, max(1, round(n.vib_depth / 0.125)))
@@ -325,6 +413,8 @@ def _build_rows(song, chans, clock, fpr, speed, bpm):
                     cc = rows[r][ci]
                     if not cc.fx and not cc.arg:
                         cc.fx, cc.arg = 4, x << 4 | y
+                    elif rich and not cc.bends() and not any(f == 0x14 or not f and v for f, v in [(cc.fx, cc.arg), *cc.more]):
+                        cc.more.append((4, x << 4 | y))
     # när låten går runt får inget från slutet klinga vidare in i början av slingan
     if song.loop_step is not None:
         lr = round(song.loop_step * song.grid / fpr)
@@ -415,6 +505,8 @@ def pack_instrument(ins, samples, gain, tick, clock):
 
 def export(song, sidlog, path, m8580=False):
     chans = allocate_channels(song)
+    if len(chans) > 32:
+        raise ValueError(f"needs {len(chans)} channels, XM has 32: try -f xrns or --layout voice")
     patterns, restart, fpr, speed, bpm, speeds, notes = build_patterns(song, chans, sidlog.clock)
     nch = len(patterns[0][0])
     if nch % 2:

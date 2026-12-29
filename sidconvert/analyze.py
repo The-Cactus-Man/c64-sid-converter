@@ -1,10 +1,12 @@
 """Registerlogg -> noter, instrument, rutnät och slinga."""
 from collections import Counter, defaultdict
+from math import ceil
 
 import numpy as np
 
 from . import digi, envelope
 from .model import Instrument, Note, Segment, Song
+from .xm import PATTERN, tempo
 
 JUMP = 0.8          # halvtoner på en ruta som räknas som ny ton
 MAX_PROGRAM = 150   # så många rutor av ett instruments förlopp sparas
@@ -23,7 +25,8 @@ def wave_name(ctrls):
 
 
 def moving_arpeggio(q):
-    """Arpeggio vars toner glider eller byter läge under tiden. Ger (grundton, tillägg) per ruta, annars None."""
+    """Arpeggio vars toner glider eller byter läge under tiden. Ger (grundton, tillägg) per ruta
+    och tonernas exakta höjd per ruta, annars (None, None)."""
     for m in range(2, 7):
         if len(q) < 4 * m or (np.abs(q[m:] - q[:-m]) < 0.9).mean() < 0.9:
             continue
@@ -31,15 +34,26 @@ def moving_arpeggio(q):
         # varje ton i ackordet hålls tills den kommer tillbaka; anslagets första varv räknas inte som rörelse
         curves = np.array([q[k + m * np.maximum((t - k) // m, 0)] for k in range(m)])
         if max(np.ptp(c[2 * m:]) for c in curves) < 0.75:
-            return None                            # stilla: vanligt arpeggio
+            return None, None                      # stilla: vanligt arpeggio
         out = []
         for lv in np.round(curves.T).astype(int):
             tones = sorted(set(lv.tolist()))
             if len(tones) > 3 or tones[-1] - tones[0] > 15:
-                return None
+                return None, None
             out.append((tones[0], tuple(x - tones[0] for x in tones[1:])))
-        return out
-    return None
+        # mellan två varv glider tonen jämnt om steget är litet eller rörelsen fortsätter åt samma håll,
+        # annars är det ett hopp och tonen hålls som ovan
+        exact = curves.copy()
+        for k in range(m):
+            at = np.arange(k, len(q), m)
+            step = np.pad(np.diff(q[at]), 1)
+            for i in range(len(at) - 1):
+                before, here, after = step[i:i + 3]
+                near = max(before * np.sign(here), after * np.sign(here))
+                if abs(here) < 0.9 or abs(here) < 2.5 and near > 0.25 * abs(here):
+                    exact[k, at[i]:at[i + 1]] = np.linspace(q[at[i]], q[at[i + 1]], m, endpoint=False)
+        return out, np.sort(exact, axis=0).T
+    return None, None
 
 
 def fast_glide(q):
@@ -66,6 +80,17 @@ def split_segments(p, a, b):
     q = p[a:b]
     d = np.diff(q)
     big = np.abs(d) > JUMP
+    # ett arpeggio som stannar på en lång ton
+    jumps = np.flatnonzero(big)
+    if len(jumps) >= 6:
+        stop = int(jumps[-1]) + 1
+        ups = int((d[jumps] > 0).sum())
+        if (len(jumps) >= stop / 3 and len(q) - stop >= max(12, stop / 2)
+                and min(ups, len(jumps) - ups) >= len(jumps) / 4):
+            head = split_segments(p, a, a + stop)
+            if np.median(q[stop:]) < 0:               # frekvensen nollad: tyst, ingen ny ton
+                return head
+            return head + split_segments(p, a + stop, b)
     # arpeggio: många hopp tätt
     if big.sum() >= 3 and big.sum() >= len(q) / 6 and len(q) >= 4:
         glide = fast_glide(q)
@@ -76,9 +101,9 @@ def split_segments(p, a, b):
             if e < len(q):
                 segs.append(Segment(a + e, b, int(round(float(np.median(q[e:]))))))
             return segs
-        chords = moving_arpeggio(q)
+        chords, tones = moving_arpeggio(q)
         if chords:
-            return [Segment(a, b, *(chords[0][0], 0.0, chords[0][1]), chords)]
+            return [Segment(a, b, *(chords[0][0], 0.0, chords[0][1]), chords, tones)]
         lv = np.round(q).astype(int)
         common = [x for x, c in Counter(lv.tolist()).most_common(4 if four_tones(q, lv) else 3) if c >= max(1, len(q) * 0.12)]
         common = common or [int(np.median(lv))]
@@ -144,6 +169,52 @@ def two_curves(p, a, b):
     return c[0], c[1], a + last
 
 
+def siren(p, a, b):
+    """Som two_curves, men för en ton som faller eller stiger flera oktaver varannan ruta medan den andra
+    svänger så brett att den ser ut att hoppa. Ger (den andra kurvan, sirenen, slutruta) eller None."""
+    q = p[a:b]
+    if len(q) < 24:
+        return None
+    f = 2.0 ** (q / 12)
+    for k in (0, 1):
+        i = np.arange(k, len(q), 2)
+        d = np.diff(f[i])
+        way = np.sign(d[:8].sum())
+        stop = np.flatnonzero(d * way <= 0)
+        n = int(stop[0]) + 1 if len(stop) else len(i)
+        if not way or n < 12 or abs(q[i[n - 1]] - q[k]) < 7 or np.abs(d[:n - 1]).max() > 4 * np.abs(d[:n - 1]).mean():
+            continue
+        last = int(i[n - 1]) + 1
+        t = np.arange(last)
+        other = t[1 - k::2]
+        # en ruta där spelaren inte hann växla står kvar på sirenen
+        other = other[[j == 0 or abs(q[j] - q[j - 1]) > 1e-6 for j in other]]
+        level = q[other]
+        if len(other) > 1 and other[0] == 0 and abs(q[0] - np.median(q[other[1:]])) > 5:
+            level[0] = q[other[1:]].min()         # sirenen börjar någon annanstans än tonen
+        while last < len(q) and abs(q[last] - q[last - 1]) < 1e-6:
+            last += 1
+        if len(other) < 8 or np.ptp(level) > 5 or np.abs(level - np.interp(other, i[:n], q[i[:n]])).max() < 7:
+            continue
+        t = np.arange(last)
+        return np.interp(t, other, level), np.interp(t, i[:n], q[i[:n]]), a + last
+    return None
+
+
+def wide_vibrato(p, a, b):
+    """Ett vibrato med så stora steg att de liknar hoppen i ett arpeggio. Stegen upp eller ner är då minst
+    tre och lika stora i frekvens, minst två hela varv. Djupet får ändras under tonen."""
+    d = np.diff(2.0 ** (p[a:b] / 12))
+    if len(d) < 16 or np.abs(np.diff(p[a:b])).max() <= JUMP or np.ptp(p[a:b]) > 5:
+        return False
+    moves = d[np.abs(d) > 0.05 * np.abs(d).max()]
+    if len(moves) < 0.6 * len(d):
+        return False
+    runs = np.split(moves, np.flatnonzero(np.diff(np.sign(moves))) + 1)
+    even = [len(x) for x in runs if len(x) >= 3 and np.ptp(x) < 0.1 * np.abs(x).mean()]
+    return len(even) >= 4 and sum(even) >= 0.9 * len(moves) and max(even) - min(even) <= 1
+
+
 def tonal_line(p, ctrl, a, b):
     """Letar efter en vanlig ton bakom brus: en bas med slag i, eller en melodi där varannan ruta är brus.
     Ger (inledande slagrutor, brus även senare, tonhöjd per ruta med bruset borttaget) eller None."""
@@ -168,6 +239,7 @@ def unplayable(p, segs, a, b):
     if b - a < 6 or len(segs) != 1 or np.abs(np.diff(p[a:b])).max() <= JUMP:
         return False
     s = segs[0]
+    b = min(b, s.end)
     if s.chords:
         return False
     levels = np.array([0, *s.arp]) + s.pitch
@@ -190,6 +262,107 @@ def vibrato(p, seg):
         if ac[i] > 0.6 and ac[i] >= ac[i - 1] and ac[i] >= ac[i + 1]:
             return float(depth), i + 1
     return 0.0, 0.0
+
+
+def same_wave(p, seg, n):
+    """Sant om segmentet svänger som tonens vibrato."""
+    q = p[seg.start:seg.end]
+    if seg.slide or seg.arp or seg.chords or len(q) < 0.75 * n.vib_period:
+        return False
+    depth, period = vibrato(p, seg)
+    if depth:
+        return abs(depth / n.vib_depth - 1) < 0.35 and abs(period - n.vib_period) <= 1
+    return len(q) < 2.5 * n.vib_period and abs(np.ptp(q) / 2 / n.vib_depth - 1) < 0.35 and bool(turning_points(q, n.vib_depth))
+
+
+def turning_points(q, least=0.1):
+    """Rutor där tonhöjden vänder. Rörelser under least halvtoner räknas inte."""
+    out, top, low, up = [], 0, 0, None
+    for i in range(1, len(q)):
+        if q[i] > q[top]:
+            top = i
+        if q[i] < q[low]:
+            low = i
+        if up is not False and q[top] - q[i] > least:
+            if up:
+                out.append(top)
+            up, low = False, i
+            top = i
+        elif up is not True and q[i] - q[low] > least:
+            if up is False:
+                out.append(low)
+            up, top = True, i
+            low = i
+    return out
+
+
+def slow_or_short(q):
+    """En rörelse som varken är glid eller ett vibrato som hinner upprepas.
+    "bend" för långsamma böjar, (djup, period) för en eller ett par jämna vibratosvängar, annars None."""
+    if len(q) < 4 or np.ptp(q) < 0.4 or np.abs(np.diff(q)).max() > JUMP:
+        return None
+    t = turning_points(q)
+    if len(t) < 2 or min(np.diff(t)) >= 10:
+        # en vändning nära kanten är början på ett kort vibrato, inte en böj
+        return "bend" if not t or min([t[0], len(q) - t[-1], *np.diff(t)]) >= 8 else None
+    gaps, size = np.diff(t), np.abs(np.diff(q[t]))
+    if gaps.max() > 1.7 * gaps.min() or size.max() > 1.7 * size.min():
+        return None
+    return float(size.max() / 2), int(round(2 * gaps.mean()))
+
+
+def wave(q):
+    """Jämn svängning genom hela tonen: (mittpunkt, djup, period), annars None. Minst en topp och en dal krävs."""
+    span = float(np.ptp(q)) if len(q) >= 8 else 0
+    if not 0.6 <= span <= 2.6 or np.abs(np.diff(q)).max() > JUMP:
+        return None
+    move = np.flatnonzero(np.abs(np.diff(q)) > 0.02)
+    way = np.sign(np.diff(q)[move])
+    turn = np.flatnonzero(way[1:] != way[:-1])
+    if len(turn) < 2:
+        return None
+    at = (move[turn] + 1 + move[turn + 1]) / 2            # en platt topp räknas från mitten
+    ends = q[move[turn] + 1]
+    half = np.diff(at)
+    if np.abs(np.diff(ends)).min() < 0.75 * span or np.ptp(half) > max(2, 0.35 * half.mean()):
+        return None
+    return float(q.max() + q.min()) / 2, span / 2, float(2 * half.mean())
+
+
+def free_vibrato(found, r, pitches):
+    """Vibraton som löper vidare oberoende av anslagen. Tonen är då mittpunkten, inte höjden i första rutan.
+    Känns igen på att samma ljud börjar på olika ställen i svängningen. Ger {(stämma, start): wave}."""
+    groups = defaultdict(dict)
+    for v, a, off, b in found:
+        w = None if (r[a:b, 7 * v + 4] & 0x80).any() else wave(pitches[v][a:b])
+        if w:
+            groups[(v, *r[min(a + 1, b - 1), 7 * v + 5:7 * v + 7].tolist())][v, a] = w
+    out = {}
+    for notes in groups.values():
+        begin = [(pitches[v][a] - w[0]) / w[1] for (v, a), w in notes.items()]
+        if len(notes) >= 4 and max(begin) - min(begin) > 0.7:
+            out.update(notes)
+    return out
+
+
+def volume_steps(notes, keys, log):
+    """Låtar som ändrar volymen ton för ton via sustain i ADSR:en: samma instrument med olika volym, inte flera
+    instrument. Kräver minst tre nivåer av samma ljud i samma stämma. Ändrar keys och tonernas gain."""
+    groups = defaultdict(list)
+    for i, (n, k) in enumerate(zip(notes, keys)):
+        groups[(n.voice, *k[:2], k[2] & 15, *k[3:])].append(i)
+    for members in groups.values():
+        levels = {keys[i][2] >> 4 for i in members}
+        if len(levels) < 3:
+            continue
+        top = max(levels) << 4
+        for i in members:
+            n, k = notes[i], keys[i]
+            t = np.linspace(0, max(n.gate_off - n.start, 1) / log.fps, 24)
+            mine, full = (np.mean([envelope.level_at(envelope.gate_on(k[1], sr, log.clock), x) for x in t])
+                          for sr in (k[2], top | k[2] & 15))
+            n.gain = min(1.0, max(0.02, float(mine / max(full, 1))))
+            keys[i] = (*k[:2], top | k[2] & 15, *k[3:])
 
 
 def find_grid(onsets):
@@ -365,6 +538,84 @@ def find_end(notes, log, silence=6):
     return end if len(log.regs) - end > silence * log.fps else None
 
 
+def join_rare(notes, keys, log):
+    """Ett ljud som bara används till några få toner är sällan ett eget instrument, utan ett annat med ändrad volymkurva
+    eller avhuggen början. Ge dem det vanliga ljudets nyckel; skillnaden i volym skrivs i mönstret (Note.env)."""
+    groups = defaultdict(list)
+    for n, k in zip(notes, keys):
+        groups[k].append(n)
+
+    def color(ns):
+        x = [log.regs[n.start:max(n.gate_off, n.start + 1), [7 * n.voice + 2, 7 * n.voice + 3, 21, 22]].astype(int) for n in ns]
+        x = np.concatenate(x)
+        pw = x[:, 0] | (x[:, 1] & 15) << 8
+        return np.percentile(np.minimum(pw, 4096 - pw), (10, 50, 90)), np.percentile(x[:, 2] & 7 | x[:, 3] << 3, (10, 50, 90))
+
+    def outside(few, many):
+        """Avstånd från de fåtaliga tonernas vanliga läge till det område som det andra ljudet sveper över."""
+        return max(many[0] - few[1], few[1] - many[2], 0)
+
+    def louder(k, j, ns):
+        """Hur mycket av tonernas volym som inte ryms under det andra ljudets kurva, i andelar."""
+        miss = 0
+        for n in ns:
+            t = np.linspace(1, max(n.gate_off - n.start, 2), 24) / log.fps
+            mine, other = (np.array([envelope.level_at(envelope.gate_on(*q[1:3], log.clock), x) for x in t]) for q in (k, j))
+            miss = max(miss, float(np.maximum(mine - other, 0).sum() / max(mine.sum(), 1)))
+        return miss
+
+    before = {}                                           # ljudet som stämman spelade närmast före
+    for v in range(4):
+        mine = [(n.start, id(n), k) for n, k in zip(notes, keys) if n.voice == v and not n.ghost]
+        mine.sort(key=lambda x: x[0])
+        before.update({b[1]: a[2] for a, b in zip(mine, mine[1:])})
+    pitch = {k: [s.pitch for n in ns for s in n.segments] for k, ns in groups.items()}
+    new = {}
+    for k, few in groups.items():
+        if k[0] != "tone" or len(few) > 8:
+            continue
+        fits = []
+        for j, many in groups.items():
+            if j[0] != "tone" or len(few) > 0.15 * len(many) or k[4] != j[4]:
+                continue
+            same = k[1:3] == j[1:3]
+            if not (k[3] == j[3] or same and len(k[3]) < len(j[3]) and j[3][:len(k[3])] == k[3]) or k[5] != j[5] and not same:
+                continue
+            (pa, ca), (pb, cb) = color(few), color(many)
+            if not min(pitch[j]) - 5 <= np.median(pitch[k]) <= max(pitch[j]) + 5:
+                continue                                  # en melodi hör inte ihop med en bas
+            pulse = any(c & 0x40 for c in k[3])
+            if pulse and outside(pa, pb) > 300 or k[4] and outside(ca, cb) > 150 or louder(k, j, few) > 0.1:
+                continue
+            shared = len({n.voice for n in few} & {n.voice for n in many})
+            fits.append((same, sum(before.get(id(n)) == j for n in few), shared, len(many), j))
+        if fits:
+            new[k] = max(fits, key=lambda f: f[:4])[4]
+    for i, (n, k) in enumerate(zip(notes, keys)):
+        if k in new:
+            keys[i] = new[k]
+            if k[1:3] != new[k][1:3]:
+                n.env = k[1:3]
+
+
+def sort_instruments(song):
+    """Lika ljud bredvid varandra: först toner (puls, såg, triangel, rena före sådana med brus), sedan trummor
+    och sist effekter. Inom samma ljud efter stämma och därefter i den ordning de först hörs."""
+    def place(ins):
+        kind, rest = 0, ins.name
+        for k, word in ((1, "drum "), (2, "fx ")):
+            if ins.drum and rest.startswith(word):
+                kind, rest = k, rest[len(word):]
+        sound, _, voices = rest.partition(" v")
+        parts = sound.split("/")
+        first = next((i for i, w in enumerate(("pulse", "saw", "tri")) if parts[0].startswith(w)), 3)
+        return kind, first, len(parts), sound, voices.partition(" ")[2], voices.partition(" ")[0]
+    song.instruments.sort(key=place)                 # stabil: annars i den ordning de hörs
+    for i, ins in enumerate(song.instruments):
+        for n in ins.notes:
+            n.inst = i
+
+
 def analyze(sid, log, limit=None):
     """limit = längsta längd i sekunder, används om låten varken slutar eller går runt innan dess."""
     r = log.regs.astype(int)
@@ -400,6 +651,7 @@ def analyze(sid, log, limit=None):
                 tunes[sound].add(int(round(float(np.median(line[2])))))
 
     notes, keys = [], []
+    waves = free_vibrato(found, r, pitches)
     for v, a, off, b in sorted(found, key=lambda t: (t[1], t[0])):
         o = 7 * v
         ctrl = r[a:b, o + 4]
@@ -416,20 +668,27 @@ def analyze(sid, log, limit=None):
             p = p.copy()
             p[a:b] = line[2]
         ad, sr = int(r[min(a + 1, b - 1), o + 5]), int(r[min(a + 1, b - 1), o + 6])
-        pair = None if drum or attack else two_curves(p, a, b)
+        pair = None if drum or attack or (v, a) in waves else two_curves(p, a, b)
         if pair:
             p = p.copy()
             p[a:pair[2]] = pair[0]
+        rise = None if pair or drum or attack or (v, a) in waves else siren(p, a, b)
+        if rise:
+            pair, p = rise, p.copy()
+            p[a:pair[2]] = pair[0]
+        wide = not drum and wide_vibrato(p, pair[2] if rise else a, b)
         filt = bool(r[a:b, 23].max() & (1 << v)) and bool(r[a:b, 24].max() & 0x70)
         if drum:
             segs = [Segment(a, b, KIT_BASE)]
             key = ("drum", ad, sr, tuple((ctrl[:4] & 0xF6).tolist()), False)
-        elif unplayable(p, split_segments(p, a, b), a, b):
+        elif not wide and unplayable(p, split_segments(p, a, b), a, b):
             segs = [Segment(a, b, KIT_BASE)]
             drum = True
             key = ("drum", ad, sr, tuple((ctrl[:4] & 0xF6).tolist()), False)
         else:
-            segs = split_segments(p, a, b)
+            segs = [Segment(a, b, int(round(waves[v, a][0])))] if (v, a) in waves else split_segments(p, a, b)
+            if wide:
+                segs = [Segment(a, b, int(round(p[a])))]
             if attack:                                # noten är tonens vanligaste läge, inte bruset i början
                 segs[0].pitch = int(round(float(np.median(p[a:b]))))
             if pair and abs(segs[0].pitch - pitches[v][a]) < 1.5:
@@ -437,7 +696,10 @@ def analyze(sid, log, limit=None):
             key = ("tone", ad, sr, tuple((ctrl[:4] & 0xF6).tolist()), filt, attack)
         def add(curve, segs, off, end):
             n = Note(v, a, off, end, segs, curve=curve[a:end].copy())
-            if not drum:
+            if (v, a) in waves:
+                mid, n.vib_depth, n.vib_period = waves[v, a]
+                n.vib_from, n.vib_to, n.vib_shift = a, end, mid - segs[0].pitch
+            elif not drum:
                 s = max(segs, key=lambda s: vibrato(curve, s)[0])
                 n.vib_depth, n.vib_period = vibrato(curve, s)
                 if n.vib_depth:
@@ -445,18 +707,40 @@ def analyze(sid, log, limit=None):
                     moving = np.flatnonzero(np.abs(np.diff(q)) > 0.02)
                     n.vib_from, n.vib_to = s.start + int(moving[0]), s.start + int(moving[-1]) + 2
                     n.vib_shift = float((q.max() + q.min()) / 2 - s.pitch)
+                    # bundna toner intill med samma svängning
+                    i = segs.index(s)
+                    for step in (-1, 1):
+                        j = i + step
+                        while 0 <= j < len(segs) and same_wave(curve, segs[j], n):
+                            n.vib_from, n.vib_to = min(n.vib_from, segs[j].start), max(n.vib_to, segs[j].end)
+                            j += step
+            if not drum and not n.vib_depth:
+                for s in segs:
+                    if s.slide or s.arp or s.chords:
+                        continue
+                    q = curve[s.start:s.end]
+                    found = slow_or_short(q)
+                    if found == "bend":
+                        s.bend = True
+                    elif found and not n.vib_depth:
+                        n.vib_depth, n.vib_period = found
+                        n.vib_from, n.vib_to = s.start, s.end
+                        n.vib_shift = float((q.max() + q.min()) / 2 - s.pitch)
             notes.append(n)
             keys.append(key)
             return n
 
         n = add(p, segs, off, b)
         if pair:
-            n.level, n.level_to = 0.5, pair[2]
+            n.level, n.level_to, n.raw = 0.5, pair[2], pitches[v][a:b].copy()
             c = p.copy()
             c[a:pair[2]] = pair[1]
-            m = add(c, split_segments(c, a, pair[2]), pair[2], pair[2])
+            fall = [Segment(a, pair[2], int(round(c[a])), float(c[pair[2] - 1] - c[a]))]
+            m = add(c, fall if rise else split_segments(c, a, pair[2]), pair[2], pair[2])
             m.level, m.level_to, m.ghost = 0.5, pair[2], True
 
+    volume_steps(notes, keys, log)
+    join_rare(notes, keys, log)
     starts = sorted({n.start for n in notes})
     hits = digi.find_hits(digi.stream(log), log) if log.digi else []
     drums = digi.hit_frames(hits, log, starts)
@@ -469,6 +753,11 @@ def analyze(sid, log, limit=None):
     loop = None if end else find_loop(notes, song, nf, limit)
     if loop:
         start, period = loop
+        # börja slingan vid en mönstergräns, annars skulle mönstret före bli kortare och resten förskjutna
+        fpr = tempo(song)[0]
+        even = round(ceil(start * song.grid / fpr / PATTERN) * PATTERN * fpr / song.grid)
+        if song.to_frame(even + period) < nf:
+            start = even
         song.loop_step, song.steps = start, start + period
         song.ending = "loop"
     elif end:
@@ -506,6 +795,7 @@ def analyze(sid, log, limit=None):
         ins.name = f"{'' if not ins.drum else 'fx ' if len(ins.program) > 60 else 'drum '}{wave_name([c[0] for c in ins.program])} v{voices}"
         if not ins.drum and ins.program[0][3] & 8:
             ins.name += " filt"
+    sort_instruments(song)
     if log.digi:
         digi.add_digi(song, log, sid.model8580, stop, hits, drums)
     for ins in list(song.instruments):

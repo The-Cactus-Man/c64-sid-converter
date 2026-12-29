@@ -1,0 +1,153 @@
+"""Ljud till den fria synten Surge XT, ett per instrument, med samma vågform och ADSR som i SID:en.
+
+Utgår från mallen Init Saw i en installerad Surge XT, så att filen passar den versionen."""
+import base64
+import re
+import struct
+from pathlib import Path
+
+import numpy as np
+
+from .envelope import RATE
+
+TEMPLATE = Path("C:/ProgramData/Surge XT/patches_factory/Templates/Init Saw.fxp")
+MACRO = 7                      # modulationskällans nummer för det första makrot
+
+
+# Uppmätt mot reSIDfp. Filtrets gräns i Hz för olika registervärden, och Surges resonans för SID:ens 0-15.
+CUTOFF = {True: ((0, 2047), (30, 17000)),
+          False: ((0, 64, 128, 256, 384, 512, 640, 800, 1100, 2047), (450, 525, 675, 1200, 2100, 3200, 4460, 7100, 11000, 18000))}
+RESONANCE = ((0, 3, 6, 9, 12, 15), (0.2, 0.35, 0.38, 0.42, 0.5, 0.58))
+FILTERS = {0x10: 1, 0x20: 6, 0x40: 4}                      # lågpass, bandpass, högpass, alla 12 dB
+LOUDER = {True: 1.9, False: 0.1}     # så många dB starkare än SID:en (8580, 6581) är en ton med mallens volym
+NOISE = ((36, 48, 60, 69, 80, 95), (-0.85, -0.75, -0.65, -0.5, -0.35, -0.15))     # brusets färg för olika toner
+ENVELOPE = 6                   # LFO-formen
+LFO1 = 17                      # modulationskällans nummer
+FALL = 700                     # med form 2 tar SID:ens fall från full volym så här många steg i Surge
+
+
+def _seconds(rate, clock, steps=255):
+    return RATE[rate] * steps / clock
+
+
+def _log2(sec):
+    return float(np.clip(np.log2(max(sec, 1e-3)), -8, 5))
+
+
+def cutoff_hz(value, m8580):
+    return float(np.exp(np.interp(value, CUTOFF[bool(m8580)][0], np.log(CUTOFF[bool(m8580)][1])))) if not m8580 else \
+        float(np.interp(value, *CUTOFF[True]))
+
+
+def _semitones(value, m8580):
+    return float(np.clip(12 * np.log2(cutoff_hz(value, m8580) / 440), -60, 70))
+
+
+def _route(source, depth):
+    return f'<modrouting source="{source}" depth="{depth:.6f}" muted="0" source_index="0" />'
+
+
+def _tone(osc, ctrl, pw):
+    """(värden, tillägg) för en oscillator med SID:ens vågform."""
+    o = f"a_osc{osc}_"
+    if ctrl & 0x40:
+        return {o + "type": 0, o + "param0": -1.0, o + "param1": pw / 4096}, {o + "param1": 'extend_range="0"'}
+    if ctrl & 0x20:
+        return {o + "type": 0, o + "param0": 0.0}, {}
+    return ({o + "type": 8, o + "param0": 0.0, o + "param1": 0.0, o + "param2": 1.0, o + "param3": 0.5},
+            {o + "param2": 'deform_type="0"'})
+
+
+def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level=0.0, lead=None):
+    """still: (kontrollregister, pulsbredd, cutoff, filterval, filterläge ...). sweeps: [(axel, lägsta, högsta)].
+    level: volym i dB jämfört med SID:en.
+    lead: (från, till, kontrollregister, pulsbredd, ton) när en annan vågform hörs under de sekunderna av anslaget."""
+    data = Path(template).read_bytes()
+    at = data.find(b"<?xml")
+    if at < 0:
+        raise ValueError("unknown Surge XT patch format")
+    xml = data[at:].decode("utf-8")
+    ctrl, pw, cut, res, mode = still[:5]
+    values = {"a_pitch": 0.0, "a_polymode": 2,          # en ton i taget, bundna toner utan nytt anslag
+              "a_env1_attack": _log2(_seconds(ad >> 4, clock)), "a_env1_decay": _log2(_seconds(ad & 15, clock, FALL)),
+              "a_env1_sustain": (sr >> 4) / 15, "a_env1_release": _log2(_seconds(sr & 15, clock, FALL)),
+              "a_env1_decay_shape": 2, "a_env1_release_shape": 2, "a_vca_level": float(level - LOUDER[bool(m8580)]),
+              "a_vca_velsense": -12.0}
+    routes, extra = {}, {"a_pitch": 'extend_range="1"'}           # tolv gånger större område, se PITCH_REACH
+    if ctrl & 0x80:
+        values.update(a_mute_o1=1, a_mute_noise=0)
+    else:
+        for old, new in zip((values, extra), _tone(1, ctrl, pw)):
+            old.update(new)
+    if lead and not ctrl & 0x80:                         # LFO 1 som envelope byter vågform under anslaget
+        start, stop, other, width, midi = lead
+        if other & 0x80:
+            values.update(a_mute_noise=0, a_level_noise=0.0, a_noisecol=float(np.interp(midi, *NOISE)))
+            routes["a_level_noise"] = _route(LFO1, 1)
+        else:
+            for old, new in zip((values, extra), _tone(2, other, width)):
+                old.update(new)
+            values.update(a_mute_o2=0, a_level_o2=0.0)
+            routes["a_level_o2"] = _route(LFO1, 1)
+        values["a_level_o1"] = 1.0
+        routes["a_level_o1"] = _route(LFO1, -1)
+        values.update(a_lfo0_shape=ENVELOPE, a_lfo0_unipolar=1, a_lfo0_delay=_log2(start) if start else -8.0, a_lfo0_attack=-8.0,
+                      a_lfo0_hold=_log2(stop - start), a_lfo0_decay=-8.0, a_lfo0_sustain=0.0, a_lfo0_release=-8.0)
+    kind = next((FILTERS[k] for k in FILTERS if mode & k), None)
+    if res & 8 and kind:
+        values.update(a_filter1_type=kind, a_filter1_cutoff=_semitones(cut, m8580),
+                      a_filter1_resonance=float(np.interp(res >> 4, *RESONANCE)))
+        if not m8580:
+            values["a_vca_level"] += 4.0                  # filtret i 6581 släpper igenom mer
+    labels = {}
+    for i, (axis, lo, hi) in enumerate(sweeps):
+        if axis == 0 and ctrl & 0x40 and not ctrl & 0x80:
+            key, a, b = "a_osc1_param1", lo / 4096, hi / 4096
+        elif axis == 1 and "a_filter1_type" in values:
+            key, a, b = "a_filter1_cutoff", _semitones(lo, m8580), _semitones(hi, m8580)
+        else:
+            continue
+        values[key] = a
+        routes[key] = _route(MACRO + i, b - a)
+        labels[i] = "Filter cutoff" if axis else "Pulse width"
+    for key, v in values.items():
+        kind, text = ("0", str(v)) if isinstance(v, int) else ("2", f"{v:.14f}")
+        found = re.search(rf"<{key} [^>]*?/>", xml)
+        if not found:
+            raise ValueError(f"the Surge XT template has no {key}")
+        attrs = re.sub(r'type="\d"', f'type="{kind}"', found.group(0)[:-2].rstrip())
+        attrs = re.sub(r'value="[^"]*"', f'value="{text}"', attrs)
+        if key in extra:
+            attrs = re.sub(rf' {extra[key].split("=")[0]}="\d+"', "", attrs) + " " + extra[key]
+        new = attrs + (f">{routes[key]}</{key}>" if key in routes else " />")
+        xml = xml[:found.start()] + new + xml[found.end():]
+    for i, label in labels.items():
+        xml = re.sub(rf'(<entry i="{i}"[^>]*?label=")[^"]*"', rf'\g<1>{label}"', xml)
+    safe = re.sub(r"[^A-Za-z0-9 +._-]", "_", name)
+    xml = re.sub(r'<meta name="[^"]*" category="[^"]*" comment="[^"]*" author="[^"]*"',
+                 f'<meta name="{safe}" category="SID" comment="" author="sidconvert"', xml, count=1)
+    body = xml.encode("utf-8")
+    head = bytearray(data[:at])
+    # fxp: CcnK, storlek, ..., namn (28 tecken från 28), chunkens storlek på 56, och sedan sub3 med xml-längden
+    head[28:56] = safe.encode()[:27].ljust(28, b"\0")
+    head[56:60] = struct.pack(">I", len(head) - 60 + len(body))
+    head[64:68] = struct.pack("<I", len(body))
+    return bytes(head) + body
+
+
+IDENTIFIER = "ABCDEF019182FAEB566D624153675854"
+PITCH, PITCH_REACH = 229, 84   # scenens tonhöjdsratt som pluginparameter, och dess område i halvtoner
+
+
+def plugin(fxp):
+    """Surge XT med ljudet laddat, som Renoise sparar det: VST3:s förinställningsformat med syntens tillstånd.
+    Renoise skickar C-4 som MIDI-ton 48, men för Surge är den tonen 60. Därav Transpose."""
+    state = fxp[60:] + bytes(16) + b"JUCEPrivateData"
+    end = 48 + len(state)
+    data = (b"VST3" + struct.pack("<i", 1) + IDENTIFIER.encode() + struct.pack("<q", end) + state
+            + b"List" + struct.pack("<i", 2) + struct.pack("<4sqq", b"Comp", 48, len(state)) + struct.pack("<4sqq", b"Cont", end, 0))
+    return ('<PluginGenerator><Transpose>12</Transpose><AutoSuspend>false</AutoSuspend><PluginDevice type="AudioPluginDevice"><ActiveProgram>-1</ActiveProgram>'
+            f"<PluginType>VST3</PluginType><PluginIdentifier>{IDENTIFIER}</PluginIdentifier>"
+            "<PluginDisplayName>VST3: Surge Synth Team: Surge XT</PluginDisplayName><PluginShortDisplayName>Surge XT</PluginShortDisplayName>"
+            f"<ParameterChunkType>Chunk</ParameterChunkType><ParameterChunk>{base64.b64encode(data).decode()}</ParameterChunk>"
+            "</PluginDevice></PluginGenerator><ActiveGeneratorTab>Plugin</ActiveGeneratorTab>")

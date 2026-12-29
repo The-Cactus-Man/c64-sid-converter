@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__, songlengths, xm, xrns
+from . import __version__, songlengths, vst, xm, xrns
 from .analyze import analyze
 from .render import render_log
 from .sidfile import SidFile, capture
@@ -35,6 +35,8 @@ def main():
                          "handy for remixing, sound: one track per kind of sound")
     ap.add_argument("-f", "--format", choices=("xm", "xrns", "both"), default="xm",
                     help="xm (default), xrns: Renoise song, or both")
+    ap.add_argument("--vst", action="store_true",
+                    help="Renoise song played by the free synth Surge XT, which must be installed (experimental)")
     ap.add_argument("--no-sweeps", action="store_true",
                     help="xrns: leave out macro automation (pulse width, filter and pitch), so that more patterns repeat")
     ap.add_argument("--no-wav", action="store_true", help="skip the reference recordings")
@@ -56,7 +58,9 @@ def main():
         out = Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
         base = Path(a.sid).stem + (f"_{a.song}" if a.song else "")
-        for ext, writer in (("xm", xm), ("xrns", xrns)):
+        if a.vst:
+            info = vst.export(song, log, out / f"{base}_vst.xrns", sid.model8580)
+        for ext, writer in () if a.vst else (("xm", xm), ("xrns", xrns)):
             if a.format in (ext, "both"):
                 info = writer.export(song, log, out / f"{base}.{ext}", sid.model8580)
     except (ValueError, RuntimeError, OSError) as e:

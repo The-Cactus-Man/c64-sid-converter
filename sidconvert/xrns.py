@@ -100,11 +100,11 @@ def _swing(ins, frames):
     return out
 
 
-def _pitch_automation(swing, rows, device, parameter, length, tick):
+def _pitch_automation(swing, rows, device, parameter, length, tick, reach=PITCH_RANGE):
     """Ett värde per bildruta som ligger still tills nästa, som i SID:en. tick: rader per tick.
     Bytet sker en kvarts tick före bildrutan. Renoise läser värdet vid varje tick, så kommer bytet det minsta
     för sent hörs det gamla värdet en ruta till och växlingen går för långsamt."""
-    t, v = np.floor((rows - tick / 4) * 256).astype(int), 0.5 + swing / (2 * PITCH_RANGE)
+    t, v = np.floor((rows - tick / 4) * 256).astype(int), 0.5 + swing / (2 * reach)
     end = length * 256 - 1
     now = v[max(0, int(np.searchsorted(t, 0, "right")) - 1)]
     points = [(0, now)]

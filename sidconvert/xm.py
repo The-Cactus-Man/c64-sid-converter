@@ -45,7 +45,7 @@ def tempo(song):
 class Cell:
     """fade och start används bara av format som kan tona mjukt: ändringen under raden respektive volymen
     vid anslaget, i 1/256. Där fade är satt ersätter den vol."""
-    __slots__ = ("note", "inst", "vol", "fx", "arg", "fade", "start", "more")
+    __slots__ = ("note", "inst", "vol", "fx", "arg", "fade", "start", "more", "lane")
 
     def __init__(self):
         self.note = self.inst = self.vol = self.fx = self.arg = 0

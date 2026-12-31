@@ -31,7 +31,7 @@ def new_sid(clock, rate, m8580=False):
 
 def settle(sid, clock, first):
     """Ställ in filter och volym och vänta in likspänningen, med oscillatorn hållen i noll."""
-    _, _, cut, res, mode, _ = first
+    _, _, cut, res, mode, *_ = first
     for reg, val in ((21, cut & 7), (22, cut >> 3), (23, res & 0xF0 | (1 if res & 8 else 0)), (24, mode & 0x7F), (4, 8)):
         sid.write(REG[reg], val)
     sid.clock(int(clock * 0.3))
@@ -205,10 +205,10 @@ def drum_sample(ins, program, log, m8580, rate=44100):
     sid.write(REG[5], ins.ad)
     sid.write(REG[6], ins.sr)
     out = []
-    for c, pw, cut, res, mode, fr in program:
-        for reg, val in ((0, fr & 255), (1, fr >> 8), (2, pw & 255), (3, pw >> 8), (21, cut & 7),
+    for c, pw, cut, res, mode, fr, other in program:      # other: stämma 3 styr ringmodulering och sync i stämma 1
+        for reg, val in ((14, other & 255), (15, other >> 8), (0, fr & 255), (1, fr >> 8), (2, pw & 255), (3, pw >> 8), (21, cut & 7),
                          (22, cut >> 3), (23, res & 0xF0 | (1 if res & 8 else 0)), (24, mode & 0x7F),
-                         (4, c & 0xF9)):
+                         (4, c)):
             sid.write(REG[reg], val)
         out.append(np.array(sid.clock(log.frame_cycles), np.int16))
     x = np.concatenate(out).astype(float)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .envelope import RATE
+from .envelope import RATE, fall, gate_on, level_at
 
 TEMPLATE = Path("C:/ProgramData/Surge XT/patches_factory/Templates/Init Saw.fxp")
 MACRO = 7                      # modulationskällans nummer för det första makrot
@@ -24,7 +24,10 @@ LOUDER = {True: 1.9, False: 0.1}     # så många dB starkare än SID:en (8580, 
 NOISE = ((36, 48, 60, 69, 80, 95), (-0.85, -0.75, -0.65, -0.5, -0.35, -0.15))     # brusets färg för olika toner
 ENVELOPE = 6                   # LFO-formen
 RING, SYNC, NOISY = 2, 3, 4    # axlar utöver pulsbredd (0) och filter (1)
-LABELS = "Pulse width", "Filter cutoff", "Ring mod", "Sync", "Noise"
+LEAP = 5                       # sync där den styrande stämman hoppar
+SIDE, SIDE_LEVEL = 6, 7        # den näst starkaste övertonen i en sådan sync: avstånd och styrka
+DIRECT = {RING: 270, LEAP: 258, SIDE: 270}    # de ställs med oscillatorns egen tonhöjdsratt, för makron och sync-ratten glider i Surge
+LABELS = "Pulse width", "Filter cutoff", "Ring mod", "Sync", "Noise", "Sync", "Sync 2", "Sync mix"
 LFO1 = 17                      # modulationskällans nummer
 FALL = 700                     # med form 2 tar SID:ens fall från full volym så här många steg i Surge
 
@@ -50,22 +53,44 @@ def _route(source, depth):
     return f'<modrouting source="{source}" depth="{depth:.6f}" muted="0" source_index="0" />'
 
 
-def _tone(osc, ctrl, pw):
-    """(värden, tillägg) för en oscillator med SID:ens vågform."""
+TRIANGLE = 0.75                # reglaget som ger FM-triangeln samma styrka som de andra vågformerna
+
+
+def _tone(osc, ctrl, pw, sync=False):
+    """(värden, tillägg) för en oscillator med SID:ens vågform. Surges egen triangel glider mellan toner och gör snabba
+    arpeggion otydliga. Den här är FM med SID-triangelns tredje, femte och sjunde delton, men den kan inte synkas."""
     o = f"a_osc{osc}_"
     if ctrl & 0x40:
         return {o + "type": 0, o + "param0": -1.0, o + "param1": pw / 4096}, {o + "param1": 'extend_range="0"'}
     if ctrl & 0x20:
         return {o + "type": 0, o + "param0": 0.0}, {}
+    if not sync:
+        return dict(zip([o + "type"] + [f"{o}param{i}" for i in range(7)], (6, 0.195, 2, 0.137, 6, 0.0, 0.0, 0.0))), {}
     return ({o + "type": 8, o + "param0": 0.0, o + "param1": 0.0, o + "param2": 1.0, o + "param3": 0.5},
             {o + "param2": 'deform_type="0"'})
 
 
-def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level=0.0, lead=None, tail=None):
+def late_release(ad, sr, clock, gate):
+    """Så många sekunder dröjer SID:en innan volymen faller efter släppet. Räknaren för decay har ofta redan passerat
+    gränsen för release, och måste då gå runt sina 32768 steg först (ADSR-buggen)."""
+    since = max(gate * clock - 255 * RATE[ad >> 4], 0)
+    counter = since if since < RATE[ad & 15] else RATE[ad & 15] / 2
+    return (32768 - counter) / clock if counter > RATE[sr & 15] else 0.0
+
+
+def release_time(sr, clock, tail, hit=None):
+    """Syntens release i sekunder. Efter halva tiden återstår en tiondel."""
+    return min(_seconds(sr & 15, clock, FALL), (4 if hit is None else 10) * (tail + 0.05))   # en stöt är nästan bara svans
+
+
+def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level=0.0, lead=None, tail=None, hit=None):
     """still: (kontrollregister, pulsbredd, cutoff, filterval, filterläge ...). sweeps: [(axel, lägsta, högsta)], ett makro var:
-    pulsbredd, filter, den styrande stämmans avstånd i halvtoner (RING, SYNC) eller brus i stället för tonen (NOISY).
+    pulsbredd, filter, den styrande stämmans avstånd i halvtoner (SYNC) eller brus i stället för tonen (NOISY).
+    RING och LEAP har ingen makro utan styrs direkt, se DIRECT.
     level: volym i dB jämfört med SID:en.
     lead: (från, till, kontrollregister, pulsbredd, ton) när en annan vågform hörs under de sekunderna av anslaget.
+    hit: så många sekunder är gaten öppen när det är kortare än en rad i mönstret, så att notslutet kommer för sent.
+    Då börjar tonen falla av sig själv, i SID:ens release-takt.
     tail: så många sekunder hinner en släppt ton klinga i låten innan stämman tar nästa ton."""
     data = Path(template).read_bytes()
     at = data.find(b"<?xml")
@@ -78,13 +103,23 @@ def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level
               "a_env1_sustain": (sr >> 4) / 15, "a_env1_release": _log2(_seconds(sr & 15, clock, FALL)),
               "a_env1_decay_shape": 2, "a_env1_release_shape": 2, "a_vca_level": float(level - LOUDER[bool(m8580)]),
               "a_vca_velsense": -12.0}
-    if tail is not None:                                 # synten klipps inte av nästa ton. Efter halva tiden återstår en tiondel
-        values["a_env1_release"] = min(values["a_env1_release"], _log2(2 * (tail + 0.05)))
+    if tail is not None:                                 # synten klipps inte av nästa ton. Då hinner svansen låta ungefär som i SID:en
+        values["a_env1_release"] = _log2(release_time(sr, clock, tail, hit))
+    if hit is not None and (sr >> 4 or sr & 15 > ad & 15):       # annars dör tonen ut lika bra av sig själv
+        peak = level_at(gate_on(ad, sr, clock), max(hit, _seconds(ad >> 4, clock)))
+        values.update(a_env1_decay=_log2(_seconds(sr & 15, clock, FALL)), a_env1_sustain=0.0)
+        hold = hit + late_release(ad, sr, clock, hit)
+        drop = next(t for t, v in fall(255, 0, sr & 15, clock) if v <= 14)
+        if hold > hit and hold > 0.3 * drop:            # ligger kvar först och faller sedan: närmast en rak linje
+            values.update(a_env1_decay=_log2(hold + drop), a_env1_decay_shape=0)
+        values["a_vca_level"] += float(20 * np.log10((255 + peak) / 510))       # fallet medan gaten är öppen
     routes, extra = defaultdict(str), {"a_pitch": 'extend_range="1"'}           # tolv gånger större område, se PITCH_REACH
+    synced = any(s[0] == SYNC for s in sweeps)
+    full = lambda c, sync=False: 1.0 if c & 0xE0 or not c & 0x10 or sync else TRIANGLE
     if ctrl & 0x80:
         values.update(a_mute_o1=1, a_mute_noise=0)
     else:
-        for old, new in zip((values, extra), _tone(1, ctrl, pw)):
+        for old, new in zip((values, extra), _tone(1, ctrl, pw, synced)):
             old.update(new)
     tone = "a_level_o1"
     ring = any(s[0] == RING for s in sweeps) and ctrl & 0xF0 == 0x10
@@ -93,6 +128,9 @@ def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level
             old.update(new)
         values.update(a_mute_o1=1, a_mute_ring12=0)
         tone = "a_level_ring12"
+    loud = 0.85 if ring else full(ctrl, synced)
+    if not ctrl & 0x80:
+        values[tone] = loud
     if lead and not (ring and not lead[2] & 0x80) and not ctrl & 0x80:                         # LFO 1 som envelope byter vågform under anslaget
         start, stop, other, width, midi = lead
         if other & 0x80:
@@ -102,9 +140,8 @@ def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level
             for old, new in zip((values, extra), _tone(2, other, width)):
                 old.update(new)
             values.update(a_mute_o2=0, a_level_o2=0.0)
-            routes["a_level_o2"] += _route(LFO1, 1)
-        values[tone] = 1.0
-        routes[tone] += _route(LFO1, -1)
+            routes["a_level_o2"] += _route(LFO1, full(other))
+        routes[tone] += _route(LFO1, -loud)
         values.update(a_lfo0_shape=ENVELOPE, a_lfo0_unipolar=1, a_lfo0_delay=_log2(start) if start else -8.0, a_lfo0_attack=-8.0,
                       a_lfo0_hold=_log2(stop - start - 2 ** -7),     # upp och ner tar 4 ms var
                       a_lfo0_decay=-8.0, a_lfo0_sustain=0.0, a_lfo0_release=5.0)      # 5 = fortsätt även när tonen släpps
@@ -121,13 +158,26 @@ def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level
         elif axis == 1 and "a_filter1_type" in values:
             ends = [("a_filter1_cutoff", _semitones(lo, m8580), _semitones(hi, m8580))]
         elif axis == RING and ring:
-            ends = [("a_osc2_pitch", lo / 12, hi / 12)]
-            extra["a_osc2_pitch"] = 'extend_range="1"'
+            values["a_osc2_pitch"], extra["a_osc2_pitch"] = 0.0, 'extend_range="1"'
+            continue
+        elif axis == SIDE:
+            values["a_osc2_pitch"], extra["a_osc2_pitch"] = 0.0, 'extend_range="1"'
+            continue
+        elif axis == SIDE_LEVEL:
+            for old, new in zip((values, extra), _tone(2, 0x20, 0)):         # såg: sync gör skarpa hopp i triangeln
+                old.update({k: v for k, v in new.items() if k != "a_osc2_pitch"})
+            values["a_mute_o2"] = 0
+            if lead:
+                routes["a_level_o2"] += _route(LFO1, -1)      # tyst under anslagets brus
+            ends = [("a_level_o2", 0.0, 1.0)]
+        elif axis == LEAP and not ctrl & 0x80:
+            values["a_osc1_pitch"], extra["a_osc1_pitch"] = 0.0, 'extend_range="1"'
+            continue
         elif axis == SYNC and not ctrl & 0x80:           # tonen blir den styrande stämmans, klangen den egna
             ends = [("a_osc1_pitch", lo / 12, hi / 12), ("a_osc1_param4", -lo, -hi)]
             extra["a_osc1_pitch"] = 'extend_range="1"'
         elif axis == NOISY and not ctrl & 0x80:
-            ends = [("a_level_noise", 0.0, 1.0), (tone, 1.0, 0.0)]
+            ends = [("a_level_noise", 0.0, 1.0), (tone, loud, 0.0)]
             values["a_mute_noise"] = 0
             values.setdefault("a_noisecol", float(np.interp(lo, *NOISE)))
         else:

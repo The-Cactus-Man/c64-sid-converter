@@ -569,13 +569,15 @@ def find_loop(notes, song, frames, limit=None):
     return None
 
 
-def record(r, notes, limit):
-    """Registerförloppet från den längsta tonen, som visar mest av ljudet."""
+def record(r, notes, limit, partner=False):
+    """Registerförloppet från den längsta tonen, som visar mest av ljudet. partner: ta med den styrande stämmans
+    frekvens sist, för ringmodulering och sync."""
     n = max(notes, key=lambda n: n.end - n.start)
-    o = 7 * n.voice
+    o, m = 7 * n.voice, 7 * ((n.voice - 1) % 3)
     prog = [(int(x[o + 4]), int(x[o + 2] | (x[o + 3] & 15) << 8),
              int(x[21] & 7 | x[22] << 3), int((x[23] & 0xF0) | (8 if x[23] >> n.voice & 1 else 0)),
-             int(x[24]), int(x[o] | x[o + 1] << 8)) for x in r[n.start:min(n.end, n.start + limit)]]
+             int(x[24]), int(x[o] | x[o + 1] << 8)) + ((int(x[m] | x[m + 1] << 8),) if partner else ())
+            for x in r[n.start:min(n.end, n.start + limit)]]
     return prog + [prog[-1]] * (12 - len(prog))       # korta toner: håll sista rutan
 
 
@@ -586,14 +588,21 @@ def build_kit(ins, r, pitches):
         q = pitches[n.voice][n.start:n.end][:8].copy()
         c = r[n.start:n.end, 7 * n.voice + 4][:8] & 0xF0
         q[c == 0] = 0
-        shapes.append(q)
+        c = r[n.start:n.end, 7 * n.voice + 4]          # i långa ljud hörs vad den styrande stämman gör
+        modulated = len(c) > 60 and (((c & 2) > 0) | ((c & 0x14) == 0x14)).mean() > 0.4
+        shapes.append((q, pitches[(n.voice - 1) % 3][n.start:n.end] if modulated else None))
 
     def dist(a, b):
+        (a, x), (b, y) = a, b
         k = min(len(a), len(b))
-        return float(np.abs(a[:k] - b[:k]).max())
+        far = float(np.abs(a[:k] - b[:k]).max())
+        if x is None or y is None:
+            return far
+        k = min(len(x), len(y))
+        return max(far, float(np.median(np.abs(x[:k] - y[:k]))) / 2)
 
     kinds = []                                        # [förebild, toner]
-    for i in sorted(range(len(shapes)), key=lambda i: -len(shapes[i])):
+    for i in sorted(range(len(shapes)), key=lambda i: -len(shapes[i][0])):
         near = min(kinds, key=lambda k: dist(k[0], shapes[i]), default=None)
         if near and (dist(near[0], shapes[i]) <= 1.5 or len(kinds) == 16):
             near[1].append(ins.notes[i])
@@ -603,7 +612,7 @@ def build_kit(ins, r, pitches):
     for j, (_, notes) in enumerate(kinds):
         for n in notes:
             n.segments[0].pitch = KIT_BASE + j
-        ins.kit.append((KIT_BASE + j, record(r, notes, MAX_EFFECT)))
+        ins.kit.append((KIT_BASE + j, record(r, notes, MAX_EFFECT, partner=True)))
 
 
 def find_end(notes, log, silence=6):
@@ -621,6 +630,39 @@ def find_end(notes, log, silence=6):
             done = n.gate_off + envelope.release(sr, level, log.clock)[-1][0] * log.fps
         end = max(end, min(done, n.end))
     return end if len(log.regs) - end > silence * log.fps else None
+
+
+def _stretched(a, b):
+    """Är b samma vågformer som a, fast med en ruta fördubblad? Båda är avhuggna till lika många rutor."""
+    return a != b and any(a[:i + 1] + a[i:-1] == b for i in range(len(a)))
+
+
+def join_jitter(notes, keys, log):
+    """En spelrutin som inte går jämnt upp med bildrutorna håller ibland en vågform en ruta längre. Sådana toner
+    är samma ljud: ge dem den vanligaste variantens nyckel."""
+    groups = defaultdict(list)
+    for n, k in zip(notes, keys):
+        groups[k].append(n)
+
+    def usual(ns):
+        x = np.concatenate([log.regs[n.start:max(n.gate_off, n.start + 1), [7 * n.voice + 2, 7 * n.voice + 3]] for n in ns]).astype(int)
+        return np.median(x[:, 0] | (x[:, 1] & 15) << 8), np.median([s.pitch for n in ns for s in n.segments])
+
+    new = {}
+    for k in sorted(groups, key=lambda k: -len(groups[k])):
+        if len(set(k[3])) < 2:
+            continue
+        for j in groups:
+            if j in new or j == k or len(groups[j]) < len(groups[k]) or j[:3] + j[4:] != k[:3] + k[4:]:
+                continue
+            (pw, tone), (pw2, tone2) = usual(groups[k]), usual(groups[j])
+            if (_stretched(j[3], k[3]) or _stretched(k[3], j[3])) and abs(pw - pw2) < 100 and abs(tone - tone2) < 12:
+                new[k] = j
+                break
+    for i, k in enumerate(keys):
+        while k in new:
+            k = new[k]
+        keys[i] = k
 
 
 def join_rare(notes, keys, log):
@@ -856,6 +898,7 @@ def analyze(sid, log, limit=None):
             m.level, m.level_to, m.ghost = 0.5, pair[2], True
 
     volume_steps(notes, keys, log)
+    join_jitter(notes, keys, log)
     join_rare(notes, keys, log)
     starts = sorted({n.start for n in notes})
     hits = digi.find_hits(digi.stream(log), log) if log.digi else []

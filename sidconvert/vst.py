@@ -59,8 +59,25 @@ def _partners(ins, still, log):
     out, known = [], np.flatnonzero(~np.isnan(apart))
     if kind is not None and len(known) > 0.4 * total:              # en kort modulering i anslaget räknas inte
         filled = apart[known[np.clip(np.searchsorted(known, np.arange(size), "right") - 1, 0, None)]]
-        lo, hi = float(filled.min()), max(float(filled.max()), float(filled.min()) + 1)
-        out.append((kind, lo, hi, surge.LABELS[kind], (filled - lo) / (hi - lo)))
+        steps = np.concatenate([np.abs(np.diff(filled[n.start:n.end])) for n in ins.notes])
+        if kind == surge.SYNC and (steps > 3).mean() > 0.1:
+            # Styrstämman hoppar. Då hörs styrstämmans ton, eller när den ligger
+            # lägre än den egna den av dess övertoner som är närmast den egna
+            ratio = 2 ** (-filled / 12)
+            near = np.maximum(np.round(ratio), 1)
+            if main == 0x10 and (first is None or first[2] & 0x80):
+                # en triangel är så ren att övertonen på andra sidan också hörs, mer ju längre bort den närmaste är
+                other = np.maximum(near + np.where(ratio > near, 1, -1), 1)
+                part = np.clip(np.abs(ratio - near), 0, 0.5) * (other != near)
+                away = np.clip(filled + 12 * np.log2(other), -REACH, REACH)
+                out.append((surge.SIDE, -REACH, REACH, surge.LABELS[surge.SIDE], 0.5 + away / (2 * REACH)))
+                out.append((surge.SIDE_LEVEL, 0, 1, surge.LABELS[surge.SIDE_LEVEL], np.cbrt(part / (1 - part))))
+            kind, filled = surge.LEAP, filled + 12 * np.log2(near)
+        if kind in surge.DIRECT:
+            out.append((kind, -REACH, REACH, surge.LABELS[kind], 0.5 + filled / (2 * REACH)))
+        else:
+            lo, hi = float(filled.min()), max(float(filled.max()), float(filled.min()) + 1)
+            out.append((kind, lo, hi, surge.LABELS[kind], (filled - lo) / (hi - lo)))
     if noisy.sum() > 0.03 * total:
         mid = float(np.median(pitches))
         out.append((surge.NOISY, mid, mid, surge.LABELS[surge.NOISY], noisy))
@@ -92,8 +109,26 @@ def real_pitch(n):
 
 
 def tail(notes, fps):
-    """Hur länge de flesta släppta toner hinner klinga innan stämman tar nästa ton, i sekunder."""
-    return float(np.percentile([max(0, n.end - n.gate_off) for n in notes], 75)) / fps
+    """Hur länge släppta toner hinner klinga innan stämman tar nästa ton, i sekunder. Toner som följs direkt av nästa
+    har ingen svans och räknas inte."""
+    tails = [n.end - n.gate_off for n in notes if n.end - n.gate_off > 1]
+    return float(np.percentile(tails, 90)) / fps if tails else 0.0
+
+
+def hit(notes, fps):
+    """Hur länge gaten är öppen, i sekunder, för ljud som alltid släpps efter en eller två bildrutor. Annars None."""
+    gates = [max(1, min(n.gate_off, n.end) - n.start) for n in notes]
+    return float(np.median(gates)) / fps if np.percentile(gates, 95) <= 2 else None
+
+
+def silence(notes, frames, fps, release):
+    """Volymen per bildruta, 0 där SID-stämman har gått vidare till ett annat ljud men synten skulle klinga vidare
+    länge. None om det inte behövs. release: syntens, i sekunder."""
+    out, ns = np.ones(frames), sorted(notes, key=lambda n: n.start)
+    for n, after in zip(ns, [m.start for m in ns[1:]] + [frames]):
+        if after > n.end + 1 and 0.75 * release - (n.end - n.gate_off) / fps > 0.5:       # hörs i ungefär 0,75 release
+            out[n.end:after] = 0
+    return None if out.all() else out
 
 
 def loudness(notes, instruments, frames, fps, clock):
@@ -196,8 +231,8 @@ def rewrite(ch, ci, patterns, grid):
 
 
 def _device(index, name, controls):
-    """*Instr. Automation: tonhöjden först, sedan ett makro per svep."""
-    slots = [(surge.PITCH, 0.5)] + [(i, c[4][0]) for i, c in enumerate(controls)]
+    """*Instr. Automation: tonhöjden först, sedan ett makro eller en ratt per svep."""
+    slots = [(surge.PITCH, 0.5)] + [(surge.DIRECT.get(c[0], i), c[4][0]) for i, c in enumerate(controls)]
     return ('<InstrumentAutomationDevice type="InstrumentAutomationDevice">' + xrns.PRESET + xrns._tag("CustomDeviceName", name)
             + "<IsMaximized>true</IsMaximized><IsSelected>false</IsSelected>" + xrns._knob("IsActive", "1.0")
             + "".join(xrns._tag(f"ParameterNumber{i}", number) + xrns._knob(f"ParameterValue{i}", f"{value:.4g}")
@@ -325,9 +360,12 @@ def export(song, sidlog, path, m8580=False):
         still, controls = _controls(ins, sidlog, m8580)
         fxp = surge.patch(ins.name, still, ins.ad, ins.sr, sidlog.clock, m8580, [c[:3] for c in controls],
                           level=20 * float(np.log10(gain)), lead=lead(ins, still, sidlog.clock, song.fps),
-                          tail=tail(ch["notes"], song.fps))
+                          tail=tail(ch["notes"], song.fps), hit=hit(ch["notes"], song.fps))
         instruments[index] = _instrument(ins.name, surge.plugin(fxp))
         volume = loudness(ch["notes"], song.instruments, len(away), song.fps, sidlog.clock)
+        cut = silence(ch["notes"], len(away), song.fps, surge.release_time(ins.sr, sidlog.clock, tail(ch["notes"], song.fps), hit(ch["notes"], song.fps)))
+        if cut is not None:
+            volume = cut if volume is None else volume * cut
         lanes.append((name, _device(index, "Surge XT", controls), away, volume, controls))
         played += 1
 
@@ -361,7 +399,9 @@ def export(song, sidlog, path, m8580=False):
                 curves = xrns._pitch_automation(np.clip(away, -REACH, REACH), here, 1, 1, len(rows), 1 / sp, REACH)
                 if volume is not None:
                     curves += xrns._automation(FULL * volume, here, 0, 2, len(rows), 1 / sp)
-                curves += "".join(xrns._automation(c[4], here, 1, 2 + k, len(rows), 1 / sp) for k, c in enumerate(controls))
+                curves += "".join(
+                    xrns._pitch_automation((c[4] - 0.5) * 2 * REACH, here, 1, 2 + k, len(rows), 1 / sp, REACH) if c[0] in surge.DIRECT
+                    else xrns._automation(c[4], here, 1, 2 + k, len(rows), 1 / sp) for k, c in enumerate(controls))
             out.append((writers[ci].lines(cells, sp) if writers[ci] else xrns._track(cells, sp, columns[ci]), curves))
         master = "<Lines>" + xrns._line(0, [], [("ZL", lpb * speed // sp), ("ZK", sp)]) + "</Lines>" if len(speeds) > 1 else ""
         body = pattern(len(rows), out, master)

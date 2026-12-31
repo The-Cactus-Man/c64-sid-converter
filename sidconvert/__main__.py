@@ -23,7 +23,7 @@ def write_wav(path, x, rate=44100):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    ap = argparse.ArgumentParser(prog="sidconvert", description="Converts C64 SID music to tracker modules (XM).")
+    ap = argparse.ArgumentParser(prog="sidconvert", description="Converts C64 SID music to tracker modules (XM) and Renoise songs.")
     ap.add_argument("sid", help="PSID or RSID file")
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("-o", "--out", default=".", help="output folder")

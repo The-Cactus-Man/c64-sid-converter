@@ -57,7 +57,8 @@ sounds are stored in the song, so there is nothing to load.
 - Each instrument has its own track, and an instrument that plays in several voices at once gets more than one.
 - The Surge sound has the waveform, envelope and filter of the SID instrument, and a burst of noise in the attack if the original has one.
 - Slides, vibrato and arpeggios are automation of Surge's own pitch parameter, because Renoise's pitch effects do not reach plugins.
-- Pulse width, filter, ring modulation, sync and noise that comes and goes are automation of Surge's macros, which are named after what they do.
+- Pulse width, filter and noise that comes and goes are automation of Surge's macros, which are named after what they do. Ring modulation and sync are automation of an oscillator's pitch, because macros are too slow for them.
+- If a voice moves on to another sound while a note still rings, the track volume cuts it off, as in the SID.
 - Change the sound in Surge as you like: notes and pitch automation keep working. With another synth, only the notes and volumes carry over as they are. Point the *Instr. Automation* device at that synth's pitch parameter to get the rest.
 
 ## Limitations

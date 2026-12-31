@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "c64-sid-converter"
-description = "Convert Commodore 64 SID files to editable tracker modules (XM) with real notes and effects"
+description = "Convert Commodore 64 SID files to editable tracker modules (XM) and Renoise songs with real notes and effects"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "GPL-3.0-or-later"

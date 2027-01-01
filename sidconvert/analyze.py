@@ -109,6 +109,24 @@ def opening_glide(q):
     return k if even and len(q) - k >= 3 and np.ptp(q[k:k + 3]) < 0.5 else 0
 
 
+
+def wide_arpeggio(q):
+    """Arpeggio som går runt på fler toner eller över större omfång än effekten 0xy klarar. Ger (varvets längd, grundton,
+    tillägg) med tonerna flyttade till samma oktav, annars None. Alla tonerna finns kvar i tonens kurva.
+    Ligger tonerna mellan halvtonerna är det en siren eller annan effekt."""
+    for m in range(3, 25):
+        if len(q) < 3 * m or (np.abs(q[m:] - q[:-m]) > 0.3).mean() > 0.25:
+            continue
+        lv = np.round(q).astype(int)
+        base = int(lv.min())
+        many = len(set(lv.tolist()))
+        if np.abs(q - lv).max() > 0.25 or many < 4 or many == 4 and lv.max() - base <= 15:
+            return None
+        near = Counter((x - base) % 12 or 12 for x in lv.tolist() if x != base)
+        return m, base, tuple(sorted(x for x, _ in near.most_common(3)))
+    return None
+
+
 def new_levels(p, s):
     """Dela ett segment där tonen glider till ett nytt läge och stannar, fast ett svaj gjorde att det såg ut som vibrato."""
     q = p[s.start:s.end]
@@ -174,6 +192,9 @@ def split_segments(p, a, b):
             if e < len(q):
                 segs.append(Segment(a + e, b, int(round(float(np.median(q[e:]))))))
             return segs
+        wide = wide_arpeggio(q)
+        if wide:
+            return [Segment(a, b, wide[1], 0.0, wide[2])]
         if not bound_run(q):
             chords, tones = moving_arpeggio(q)
             if chords:
@@ -325,7 +346,7 @@ def unplayable(p, segs, a, b):
         return False
     s = segs[0]
     b = min(b, s.end)
-    if s.chords:
+    if s.chords or wide_arpeggio(p[a:b]):
         return False
     levels = np.array([0, *s.arp]) + s.pitch
     miss = np.abs(p[a:b, None] - levels).min(axis=1) > 0.7
@@ -733,10 +754,8 @@ def analyze(sid, log, limit=None):
         on = [f for f in range(nf) if gate[f] and (f == 0 or not gate[f - 1] or regate[f])]
         for a, b in zip(on, on[1:] + [nf]):
             off = next((f for f in range(a, b) if not gate[f]), b)
-            if not (r[a:b, o + 4] & 0xF0).any() or (r[a:b, o + 4] & 8).all():
-                continue
             sound = np.flatnonzero((r[a:b, o + 4] & 0xF0 > 0) & (r[a:b, o + 4] & 8 == 0)) + a
-            if np.median(p[sound]) < 0:
+            if not len(sound) or np.median(p[sound]) < 0:
                 continue                                  # frekvensen nollad: tyst
             if b <= 2 and b < nf:
                 continue                                  # rest av uppstarten, ersätts genast av den första tonen

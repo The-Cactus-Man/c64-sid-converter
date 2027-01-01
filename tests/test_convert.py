@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 import numpy as np
 
 from sidconvert import xm, xrns
-from sidconvert.analyze import bound_run, join_rare, siren, split_segments, tuning, slow_or_short, wide_vibrato
+from sidconvert.analyze import bound_run, join_rare, siren, split_segments, tuning, slow_or_short, unplayable, wide_arpeggio, wide_vibrato
 from sidconvert.model import Instrument, Note, Segment, Song
 
 TUNE = [48, 52, 55, 60, 57, 53, 50, 47]          # MIDI-toner
@@ -193,6 +193,15 @@ class Convert(unittest.TestCase):
         chord = np.tile(np.repeat([68.0, 65, 62, 58], 2), 3)       # fyra toner, två rutor var
         self.assertFalse(bound_run(chord))
         self.assertEqual([(s.pitch, s.arp) for s in split_segments(chord, 0, 24)], [(58, (4, 7, 10))])
+
+    def test_wide_arpeggio_is_notes(self):
+        round_ = np.array([73.0, 92, 73, 78, 92, 80, 92, 85, 92])        # Armalyte: fem toner över 19 halvtoner
+        q = np.tile(round_, 6)
+        segs = split_segments(q, 0, len(q))
+        self.assertEqual([(s.pitch, s.arp) for s in segs], [(73, (5, 7, 12))])
+        self.assertFalse(unplayable(q, segs, 0, len(q)))
+        siren = np.tile([88.1, 96.6, 102.3, 102.3, 96.6, 88.1, 70.6, 70.6], 6)       # Crazy Comets: en ljudeffekt
+        self.assertIsNone(wide_arpeggio(siren))
 
     def test_arpeggio_keeps_its_order(self):
         self.assertEqual(split_segments(np.tile([60.0, 64, 67], 6), 0, 18)[0].arp, (4, 7))

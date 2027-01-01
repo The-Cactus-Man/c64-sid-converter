@@ -25,6 +25,12 @@ class NotesTest(unittest.TestCase):
         for fast in (False, True):
             self.assertEqual(tones([Segment(100, 160, 40, arp=(1, 2))], curve, fast), [(0, 60, (40,))])
 
+    def test_wide_arpeggio_keeps_every_note(self):
+        curve = [73, 92, 73, 78, 92, 80, 92, 85, 92] * 8                            # Armalyte
+        seg = [Segment(100, 172, 73, 0.0, (5, 7, 12))]
+        self.assertEqual(tones(seg, curve)[0], (0, 72, (73, 78, 80, 85, 92)))
+        self.assertEqual([x[2][0] for x in tones(seg, curve, True)][:5], [73, 92, 73, 78, 92])
+
     def test_chord_change_in_a_long_arpeggio(self):
         seg = [Segment(100, 220, 60, arp=(4, 7))]
         self.assertEqual(tones(seg, [60, 64, 67] * 20 + [60, 65, 69] * 20), [(0, 60, (60, 64, 67)), (60, 120, (60, 65, 69))])

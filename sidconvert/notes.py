@@ -9,6 +9,7 @@ from dataclasses import replace
 import numpy as np
 
 from . import envelope, surge, vst, xrns
+from .analyze import wide_arpeggio
 from .render import instrument_samples
 from .xm import KEYOFF, LOST, allocate_channels, build_patterns
 
@@ -23,7 +24,7 @@ def wobbles(real):
     return len(np.unique(np.round(real))) > 3 and (step > 2.4).mean() < 0.15
 
 
-def chord_changes(tones, window=24):
+def chord_changes(tones, window):
     """Platserna där ett långt arpeggio byter ackord: tonerna före och efter skiljer sig som mest."""
     def common(part):
         played, times = np.unique(part, return_counts=True)
@@ -60,11 +61,12 @@ def tones_per_frame(n, fast):
                 out[a:b] = [(int(round(float(np.median(real[a:b])))),)] * (b - a)
                 continue
             played = np.round(real[a:b]).astype(int)     # alla toner som spelas, även de som inte ryms i en 0xy-effekt
-            cuts = [0, *chord_changes(played), b - a]
+            lap = (wide_arpeggio(real[a:b]) or (5,))[0]  # så ofta kommer en ton tillbaka
+            cuts = [0, *chord_changes(played, max(24, 2 * lap)), b - a]
             chord = []
             for c, d in zip(cuts, cuts[1:]):
                 x, times = np.unique(played[c:d], return_counts=True)
-                chord += [tuple(int(q) for q in x[times >= max(1, 0.1 * (d - c))]) or (int(s.pitch),)] * (d - c)
+                chord += [tuple(int(q) for q in x[times >= max(1, 0.5 * (d - c) / lap)]) or (int(s.pitch),)] * (d - c)
         for f in range(a, b):
             if s.chords or s.arp:
                 arp[f] = True

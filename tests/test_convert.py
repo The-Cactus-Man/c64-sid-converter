@@ -200,6 +200,7 @@ class Convert(unittest.TestCase):
         segs = split_segments(q, 0, len(q))
         self.assertEqual([(s.pitch, s.arp) for s in segs], [(73, (5, 7, 12))])
         self.assertFalse(unplayable(q, segs, 0, len(q)))
+        self.assertIsNone(wide_arpeggio(np.repeat([66.0, 71, 69, 64, 66, 71, 69, 83], 6)))       # en melodi
         siren = np.tile([88.1, 96.6, 102.3, 102.3, 96.6, 88.1, 70.6, 70.6], 6)       # Crazy Comets: en ljudeffekt
         self.assertIsNone(wide_arpeggio(siren))
 

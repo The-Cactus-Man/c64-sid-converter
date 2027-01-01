@@ -114,17 +114,18 @@ def wide_arpeggio(q):
     """Arpeggio som går runt på fler toner eller över större omfång än effekten 0xy klarar. Ger (varvets längd, grundton,
     tillägg) med tonerna flyttade till samma oktav, annars None. Alla tonerna finns kvar i tonens kurva.
     Ligger tonerna mellan halvtonerna är det en siren eller annan effekt."""
-    for m in range(3, 25):
-        if len(q) < 3 * m or (np.abs(q[m:] - q[:-m]) > 0.3).mean() > 0.25:
-            continue
-        lv = np.round(q).astype(int)
-        base = int(lv.min())
-        many = len(set(lv.tolist()))
-        if np.abs(q - lv).max() > 0.25 or many < 4 or many == 4 and lv.max() - base <= 15:
-            return None
-        near = Counter((x - base) % 12 or 12 for x in lv.tolist() if x != base)
-        return m, base, tuple(sorted(x for x, _ in near.most_common(3)))
-    return None
+    if len(q) < 9 or (np.abs(np.diff(q)) > 0.3).mean() < 0.3:          # en melodi byter ton mer sällan
+        return None
+    same = {m: (np.abs(q[m:] - q[:-m]) < 0.3).mean() for m in range(3, min(24, len(q) // 3) + 1)}
+    lap = max(same, key=same.get)
+    if same[lap] < (0.45 if len(q) >= 10 * lap else 0.75):             # varven går inte ihop där ackordet byts
+        return None
+    lv = np.round(q).astype(int)
+    base, many = int(lv.min()), len(set(lv.tolist()))
+    if np.abs(q - lv).max() > 0.25 or many < 4 or many == 4 and lv.max() - base <= 15:
+        return None
+    near = Counter((x - base) % 12 or 12 for x in lv.tolist() if x != base)
+    return lap, base, tuple(sorted(x for x, _ in near.most_common(3)))
 
 
 def new_levels(p, s):

@@ -31,6 +31,12 @@ class NotesTest(unittest.TestCase):
         self.assertEqual(tones(seg, curve)[0], (0, 72, (73, 78, 80, 85, 92)))
         self.assertEqual([x[2][0] for x in tones(seg, curve, True)][:5], [73, 92, 73, 78, 92])
 
+    def test_quick_pairs_are_not_one_big_chord(self):
+        curve = [81, 88, 81, 88, 88, 95, 88, 93, 100, 93, 100, 86, 93, 86] * 4      # Citadel
+        found = tones([Segment(100, 156, 81, 0.0, (5, 7, 12))], curve)
+        self.assertEqual(found[:5], [(0, 4, (81, 88)), (4, 7, (88, 95)), (7, 11, (93, 100)), (11, 14, (86, 93)), (14, 18, (81, 88))])
+        self.assertIsNone(notes.pair_changes([65, 65, 69, 69, 74, 74, 77, 77, 74, 74, 69, 69] * 4))      # Dominion: vandrar
+
     def test_chord_change_in_a_long_arpeggio(self):
         seg = [Segment(100, 220, 60, arp=(4, 7))]
         self.assertEqual(tones(seg, [60, 64, 67] * 20 + [60, 65, 69] * 20), [(0, 60, (60, 64, 67)), (60, 120, (60, 65, 69))])

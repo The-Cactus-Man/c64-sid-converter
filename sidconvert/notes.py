@@ -44,6 +44,20 @@ def chord_changes(tones, window):
     return sorted(cuts)
 
 
+def pair_changes(tones):
+    """Platserna där arpeggiot byter tonpar, om det är en snabb följd av tvåtonsackord: 81 88 81 88 | 88 95 88 | 93 100 ...
+    Annars None."""
+    starts = [0]
+    for f in range(1, len(tones)):
+        now = tones[starts[-1]:f]
+        if tones[f] not in now and len(set(now)) == 2 or tones[f] == tones[f - 1] and len(now) >= SHORTEST:
+            starts.append(f)
+    parts = [tones[a:b] for a, b in zip(starts, [*starts[1:], len(tones)])]
+    # paret ska växla fram och tillbaka, annars är det ett arpeggio som vandrar
+    still = sum(len(x) for x in parts if np.count_nonzero(np.diff(x)) < 2)
+    return starts[1:] if still <= 0.1 * len(tones) else None
+
+
 def tones_per_frame(n, fast):
     """(toner per bildruta, om rutan hör till ett arpeggio). En ruta är en tuple med MIDI-toner."""
     size = n.end - n.start
@@ -61,8 +75,10 @@ def tones_per_frame(n, fast):
                 out[a:b] = [(int(round(float(np.median(real[a:b])))),)] * (b - a)
                 continue
             played = np.round(real[a:b]).astype(int)     # alla toner som spelas, även de som inte ryms i en 0xy-effekt
-            lap = (wide_arpeggio(real[a:b]) or (5,))[0]  # så ofta kommer en ton tillbaka
-            cuts = [0, *chord_changes(played, max(24, 2 * lap)), b - a]
+            wide = wide_arpeggio(real[a:b])
+            lap = wide[0] if wide else 5                 # så ofta kommer en ton tillbaka
+            cuts = pair_changes(played.tolist()) if wide else None
+            cuts = [0, *(chord_changes(played, max(24, 2 * lap)) if cuts is None else cuts), b - a]
             chord = []
             for c, d in zip(cuts, cuts[1:]):
                 x, times = np.unique(played[c:d], return_counts=True)

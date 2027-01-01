@@ -14,6 +14,10 @@ Needs Python 3.10 or newer.
 
 ## Use
 
+    sidconvert tune.sid
+
+This asks for the format, the subtunes (short ones are listed as sound effects) and the folder. With any option it does not ask:
+
     sidconvert tune.sid -o out
 
 This writes `tune.xm`, a reference recording of the original (`tune_original.wav`) and one recording per SID voice.
@@ -31,8 +35,8 @@ This writes `tune.xm`, a reference recording of the original (`tune_original.wav
 | `--notes chords` | experimental: write a Renoise song (`tune_chords.xrns`) with nothing but notes, for any synth, see below. `--notes fast` keeps arpeggios as fast notes (`tune_fast.xrns`) |
 | `--songlengths FILE` | path to `Songlengths.md5` |
 
-On Windows you can also drop SID files on `SID Converter.bat` in a downloaded copy of this repository. It asks for the format,
-the subtunes (short ones are listed as sound effects) and the folder.
+On Windows you can also drop SID files on `SID Converter.bat` in a downloaded copy of this repository. It asks the
+same questions.
 
 The tune ends where it loops or goes silent. If it does neither, the length is looked up in `Songlengths.md5` from the
 [High Voltage SID Collection](https://www.hvsc.c64.org/). The file is found automatically if the tune is inside an HVSC

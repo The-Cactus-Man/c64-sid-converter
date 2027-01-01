@@ -1,4 +1,4 @@
-"""Frågar efter format, underlåtar och mapp och konverterar sedan. Körs av "SID Converter.bat"."""
+"""Frågar efter format, underlåtar och mapp och konverterar sedan. Körs av "SID Converter.bat" och av sidconvert utan val."""
 import os
 import subprocess
 import sys

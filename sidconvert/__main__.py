@@ -1,4 +1,4 @@
-"""python -m sidconvert tune.sid [-o folder]"""
+"""python -m sidconvert tune.sid [-o folder]. Utan några val ställer menu.py frågor i stället."""
 import argparse
 import sys
 import wave
@@ -21,9 +21,18 @@ def write_wav(path, x, rate=44100):
         w.writeframes(np.asarray(x, np.int16).tobytes())
 
 
+def asks(args):
+    """Bara filer, inga val, och någon som kan svara. Skript utan terminal får standardvalen."""
+    return not any(a.startswith("-") for a in args) and sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    ap = argparse.ArgumentParser(prog="sidconvert", description="Converts C64 SID music to tracker modules (XM) and Renoise songs.")
+    if asks(sys.argv[1:]):
+        from . import menu
+        return menu.main()
+    ap = argparse.ArgumentParser(prog="sidconvert", description="Converts C64 SID music to tracker modules (XM) and Renoise songs. "
+                                 "Without any options it asks what you want.")
     ap.add_argument("sid", help="PSID or RSID file")
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("-o", "--out", default=".", help="output folder")

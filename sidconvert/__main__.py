@@ -38,7 +38,7 @@ def main():
     ap.add_argument("--vst", action="store_true",
                     help="Renoise song played by the free synth Surge XT, which must be installed (experimental)")
     ap.add_argument("--notes", choices=("chords", "fast"),
-                    help="Renoise song with nothing but notes, for any synth: arpeggios as chords or as fast notes")
+                    help="experimental: Renoise song with nothing but notes, for any synth: arpeggios as chords or as fast notes")
     ap.add_argument("--no-sweeps", action="store_true",
                     help="xrns: leave out macro automation (pulse width, filter and pitch), so that more patterns repeat")
     ap.add_argument("--no-wav", action="store_true", help="skip the reference recordings")

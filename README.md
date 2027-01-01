@@ -28,7 +28,7 @@ This writes `tune.xm`, a reference recording of the original (`tune_original.wav
 | `--layout instrument` | one track per instrument instead of one per SID voice, handy for remixing. An instrument that plays in several voices at once gets an extra track |
 | `--layout sound` | one track per kind of sound (same waveform and envelope) |
 | `--vst` | write a Renoise song (`tune_vst.xrns`) where the notes are played by the free synth [Surge XT](https://surge-synthesizer.github.io/), see below |
-| `--notes chords` | write a Renoise song (`tune_chords.xrns`) with nothing but notes, for any synth, see below. `--notes fast` keeps arpeggios as fast notes (`tune_fast.xrns`) |
+| `--notes chords` | experimental: write a Renoise song (`tune_chords.xrns`) with nothing but notes, for any synth, see below. `--notes fast` keeps arpeggios as fast notes (`tune_fast.xrns`) |
 | `--songlengths FILE` | path to `Songlengths.md5` |
 
 On Windows you can also drop SID files on `SID Converter.bat` in a downloaded copy of this repository. It asks for the format,
@@ -65,7 +65,9 @@ sounds are stored in the song, so there is nothing to load.
 - If a voice moves on to another sound while a note still rings, the track volume cuts it off, as in the SID.
 - Change the sound in Surge as you like: notes and pitch automation keep working. With another synth, only the notes and volumes carry over as they are. Point the *Instr. Automation* device at that synth's pitch parameter to get the rest.
 
-## For any synth (`--notes`)
+## For any synth (`--notes`, experimental)
+
+This mode is new and only tried on a few tunes. Expect some wrong or missing notes, and the result may change in later versions.
 
 `sidconvert tune.sid --notes chords` writes a song with only notes, note-offs and volumes, so you can use any plugin and
 any patch. Nothing in the song controls the synth. If Surge XT is installed, it is loaded with a simple version of each SID

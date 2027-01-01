@@ -13,7 +13,7 @@ from .sidfile import SidFile, capture
 FORMATS = {"1": (".xm", "tracker module", ["-f", "xm"], ".xm"),
            "2": (".xrns", "Renoise song with samples", ["-f", "xrns"], ".xrns"),
            "3": (".xrns VSTi", "Renoise song played by Surge XT", ["--vst"], "_vst.xrns"),
-           "4": (".xrns notes", "Renoise song for any synth: only notes, no automation", None, None)}
+           "4": (".xrns notes", "Renoise song for any synth: only notes, no automation (experimental)", None, None)}
 ARPEGGIOS = {"1": "chords", "2": "fast"}
 SHORT = 12                     # sekunder; kortare underlåtar räknas som ljudeffekter
 SCAN = 25                      # så länge lyssnar vi när längden inte finns i Songlengths.md5

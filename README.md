@@ -74,6 +74,7 @@ sound to begin with, otherwise the instruments are samples. Drums are always sam
 - Arpeggios become chords. With `--notes fast` they stay fast notes, one SID frame each, which suits one-voice (mono) patches. Those patterns have more rows per beat.
 - Slow slides become semitone steps. Fast slides only keep the note they land on.
 - Vibrato, pulse width and filter movements are left out. Use the ones in your synth.
+- A note that is released at once but rings for a long time in the SID is held for as long as it is heard, so that it works without a long release.
 
 ## Limitations
 

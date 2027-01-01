@@ -128,6 +128,11 @@ def sounding(n, ins, clock, fps):
     return off + tail if 2 * tail >= off - n.start else off
 
 
+def after(ns, ins, clock, fps):
+    """Så många sekunder klingar tonerna efter att noten släppts. Resten av svansen ligger redan i noten, se sounding."""
+    return float(np.percentile([max(0, n.end - sounding(n, ins, clock, fps)) for n in ns], 90)) / fps
+
+
 class Track:
     """Ett spårs toner, fördelade på notkolumner."""
 
@@ -212,9 +217,10 @@ def export(song, sidlog, path, m8580=False, fast=False):
                 packed.append((index, ins, sounds[i]))
             else:
                 mine = ch["notes"] if alone else ins.notes
+                rest = after(mine, ins, clock, fps)
                 still, _ = vst._controls(ins, sidlog, m8580)
                 fxp = surge.patch(ins.name, still, ins.ad, ins.sr, clock, m8580, level=20 * float(np.log10(gain)),
-                                  lead=vst.lead(ins, still, clock, fps), tail=vst.tail(mine, fps), hit=vst.hit(mine, fps),
+                                  lead=vst.lead(ins, still, clock, fps), release=surge.release_time(ins.sr, clock, rest), hit=vst.hit(mine, fps),
                                   poly=not fast)
                 instruments.append(vst._instrument(ins.name, surge.plugin(fxp)))
         if drums:

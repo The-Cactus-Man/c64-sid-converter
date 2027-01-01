@@ -89,7 +89,8 @@ class VstTest(unittest.TestCase):
     @unittest.skipUnless(surge.TEMPLATE.exists(), "Surge XT is not installed")
     def test_release_is_no_longer_than_in_the_song(self):
         def release(sr, tail):
-            data = surge.patch("t", (0x11, 0, 0, 0, 0), 0x0F, sr, 985248, False, tail=tail)
+            data = surge.patch("t", (0x11, 0, 0, 0, 0), 0x0F, sr, 985248, False,
+                               release=None if tail is None else surge.release_time(sr, 985248, tail))
             return 2 ** float(re.search(rb'<a_env1_release [^>]*value="([^"]*)"', data).group(1))
         self.assertAlmostEqual(release(0xFF, 0.06), 0.44, 3)
         self.assertAlmostEqual(release(0xF0, 5.0), release(0xF0, None), 6)          # kort release rörs inte

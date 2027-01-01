@@ -43,6 +43,11 @@ class NotesTest(unittest.TestCase):
         self.assertEqual(held(9, 12), 9)                  # en kort lucka före nästa ton är kvar
         self.assertEqual(held(3, 5), 5)
 
+    def test_tail_is_not_heard_twice(self):
+        ins = Instrument("", 0x0D, 0xFB, False, [])       # Commando: gaten är öppen en ruta, tonen klingar i elva till
+        self.assertEqual(notes.after([Note(0, 0, 1, 12, [Segment(0, 12, 93)])], ins, 985248, 50), 0)
+        self.assertGreater(notes.after([Note(0, 0, 13, 735, [Segment(0, 735, 60)])], Instrument("", 0x5A, 0xEF, False, []), 985248, 50), 1)
+
     def test_columns(self):
         t = notes.Track()
         row = lambda tick: (tick // 6, tick % 6 * 256 // 6)

@@ -358,12 +358,14 @@ def export(song, sidlog, path, m8580=False):
         for c in (rw[ci] for rows in patterns for rw in rows):
             c.lane = index
         still, controls = _controls(ins, sidlog, m8580)
+        struck = hit(ch["notes"], song.fps)
+        release = surge.release_time(ins.sr, sidlog.clock, tail(ch["notes"], song.fps), struck)
         fxp = surge.patch(ins.name, still, ins.ad, ins.sr, sidlog.clock, m8580, [c[:3] for c in controls],
                           level=20 * float(np.log10(gain)), lead=lead(ins, still, sidlog.clock, song.fps),
-                          tail=tail(ch["notes"], song.fps), hit=hit(ch["notes"], song.fps))
+                          release=release, hit=struck)
         instruments[index] = _instrument(ins.name, surge.plugin(fxp))
         volume = loudness(ch["notes"], song.instruments, len(away), song.fps, sidlog.clock)
-        cut = silence(ch["notes"], len(away), song.fps, surge.release_time(ins.sr, sidlog.clock, tail(ch["notes"], song.fps), hit(ch["notes"], song.fps)))
+        cut = silence(ch["notes"], len(away), song.fps, release)
         if cut is not None:
             volume = cut if volume is None else volume * cut
         lanes.append((name, _device(index, "Surge XT", controls), away, volume, controls))

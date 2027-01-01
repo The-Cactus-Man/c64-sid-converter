@@ -79,11 +79,13 @@ def late_release(ad, sr, clock, gate):
 
 
 def release_time(sr, clock, tail, hit=None):
-    """Syntens release i sekunder. Efter halva tiden återstår en tiondel."""
+    """Syntens release i sekunder. Efter halva tiden återstår en tiondel. Synten klipps inte av nästa ton som SID:en, så
+    release får inte vara mycket längre än svansen.
+    tail: så många sekunder hinner en släppt ton klinga i låten innan stämman tar nästa ton."""
     return min(_seconds(sr & 15, clock, FALL), (4 if hit is None else 10) * (tail + 0.05))   # en stöt är nästan bara svans
 
 
-def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level=0.0, lead=None, tail=None, hit=None, poly=False):
+def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level=0.0, lead=None, release=None, hit=None, poly=False):
     """still: (kontrollregister, pulsbredd, cutoff, filterval, filterläge ...). sweeps: [(axel, lägsta, högsta)], ett makro var:
     pulsbredd, filter, den styrande stämmans avstånd i halvtoner (SYNC) eller brus i stället för tonen (NOISY).
     RING och LEAP har ingen makro utan styrs direkt, se DIRECT.
@@ -91,7 +93,7 @@ def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level
     lead: (från, till, kontrollregister, pulsbredd, ton) när en annan vågform hörs under de sekunderna av anslaget.
     hit: så många sekunder är gaten öppen när det är kortare än en rad i mönstret, så att notslutet kommer för sent.
     Då börjar tonen falla av sig själv, i SID:ens release-takt.
-    tail: så många sekunder hinner en släppt ton klinga i låten innan stämman tar nästa ton."""
+    release: syntens release i sekunder, se release_time. Utan den gäller SID:ens."""
     data = Path(template).read_bytes()
     at = data.find(b"<?xml")
     if at < 0:
@@ -103,8 +105,8 @@ def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level
               "a_env1_sustain": (sr >> 4) / 15, "a_env1_release": _log2(_seconds(sr & 15, clock, FALL)),
               "a_env1_decay_shape": 2, "a_env1_release_shape": 2, "a_vca_level": float(level - LOUDER[bool(m8580)]),
               "a_vca_velsense": -12.0}
-    if tail is not None:                                 # synten klipps inte av nästa ton. Då hinner svansen låta ungefär som i SID:en
-        values["a_env1_release"] = _log2(release_time(sr, clock, tail, hit))
+    if release is not None:
+        values["a_env1_release"] = _log2(release)
     if hit is not None and (sr >> 4 or sr & 15 > ad & 15):       # annars dör tonen ut lika bra av sig själv
         peak = level_at(gate_on(ad, sr, clock), max(hit, _seconds(ad >> 4, clock)))
         values.update(a_env1_decay=_log2(_seconds(sr & 15, clock, FALL)), a_env1_sustain=0.0)

@@ -12,7 +12,9 @@ from .sidfile import SidFile, capture
 
 FORMATS = {"1": (".xm", "tracker module", ["-f", "xm"], ".xm"),
            "2": (".xrns", "Renoise song with samples", ["-f", "xrns"], ".xrns"),
-           "3": (".xrns VSTi", "Renoise song played by Surge XT", ["--vst"], "_vst.xrns")}
+           "3": (".xrns VSTi", "Renoise song played by Surge XT", ["--vst"], "_vst.xrns"),
+           "4": (".xrns notes", "Renoise song for any synth: only notes, no automation", None, None)}
+ARPEGGIOS = {"1": "chords", "2": "fast"}
 SHORT = 12                     # sekunder; kortare underlåtar räknas som ljudeffekter
 SCAN = 25                      # så länge lyssnar vi när längden inte finns i Songlengths.md5
 JOBS = max(1, min(3, (os.cpu_count() or 2) // 2))
@@ -149,9 +151,16 @@ def convert(path):
     print(f"\n{'=' * 70}\n{sid.title} - {sid.author} ({sid.released})\n{path}")
     print("\nFormat")
     for key, (name, text, *_) in FORMATS.items():
-        print(f"  {key}  {name:11} {text}")
+        print(f"  {key}  {name:12} {text}")
     formats = ask("Format, or several such as 1,3", "2",
                   lambda t: [FORMATS[k] for k in dict.fromkeys(t.replace(",", " ").split())] or FORMATS[t])
+    if any(f[2] is None for f in formats):
+        print("\nArpeggios in the song for any synth\n  1  chords      good for pianos, pads and strings\n"
+              "  2  fast notes  the C64 sound, best with one-voice (mono) patches")
+        kinds = ask("Arpeggios, or both as 1,2", "1",
+                    lambda t: [ARPEGGIOS[k] for k in dict.fromkeys(t.replace(",", " ").split())] or ARPEGGIOS[t])
+        formats = [g for f in formats for g in
+                   ([f] if f[2] else [(f[0], f[1], ["--notes", k], f"_{k}.xrns") for k in kinds])]
     lengths, measured = find_lengths(path, sid)
     songs, effects = choose_songs(sid, lengths, measured)
     folder = choose_folder(path)

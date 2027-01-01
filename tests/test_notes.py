@@ -1,0 +1,44 @@
+import unittest
+
+import numpy as np
+
+from sidconvert import notes
+from sidconvert.model import Note, Segment
+
+
+def tones(segments, curve, fast=False):
+    n = Note(0, 100, 100 + len(curve), 100 + len(curve), segments, curve=np.array(curve, float))
+    return notes.runs(*notes.tones_per_frame(n, fast), fast)
+
+
+class NotesTest(unittest.TestCase):
+    def test_arpeggio(self):
+        seg, curve = [Segment(100, 112, 60, arp=(4, 7))], [60, 64, 67] * 4
+        self.assertEqual(tones(seg, curve), [(0, 12, (60, 64, 67))])
+        self.assertEqual(tones(seg, curve, True), [(f, f + 1, (curve[f],)) for f in range(12)])
+
+    def test_semitone_trill_is_no_chord(self):
+        self.assertEqual(tones([Segment(100, 112, 74, arp=(1,))], [74, 74.6] * 6), [(0, 12, (74,))])
+
+    def test_slides(self):
+        slow = tones([Segment(100, 140, 60, slide=4)], np.linspace(60, 64, 40))
+        self.assertEqual([x for _, _, x in slow], [(60,), (61,), (62,), (63,), (64,)])
+        fast = tones([Segment(100, 106, 60, slide=12), Segment(106, 130, 72)], [*np.linspace(60, 72, 6), *[72] * 24])
+        self.assertEqual(fast, [(0, 30, (72,))])
+        self.assertEqual(tones([Segment(100, 110, 90, slide=-50)], np.linspace(90, 40, 10)), [(0, 10, (90,))])
+
+    def test_columns(self):
+        t = notes.Track()
+        row = lambda tick: (tick // 6, tick % 6 * 256 // 6)
+        for e in ((0, 12, 48, 127, 0), (0, 12, 52, 127, 0), (12, 14, 50, 64, 0), (18, 24, 50, 127, 0)):
+            t.add(*e, row)
+        cells = t.cells(row)
+        self.assertEqual(len(t.columns), 2)
+        self.assertEqual([cells[0][k]["Note"] for k in (0, 1)], ["C-4", "E-4"])
+        self.assertEqual(cells[2][0], {"Note": "D-4", "Instrument": "00", "Volume": "40"})
+        self.assertEqual(cells[2][1]["Note"], "OFF")
+        self.assertEqual(cells[3][0]["Note"], "D-4")         # tonen på nästa rad tar över, inget notslut behövs
+
+
+if __name__ == "__main__":
+    unittest.main()

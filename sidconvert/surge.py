@@ -83,7 +83,7 @@ def release_time(sr, clock, tail, hit=None):
     return min(_seconds(sr & 15, clock, FALL), (4 if hit is None else 10) * (tail + 0.05))   # en stöt är nästan bara svans
 
 
-def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level=0.0, lead=None, tail=None, hit=None):
+def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level=0.0, lead=None, tail=None, hit=None, poly=False):
     """still: (kontrollregister, pulsbredd, cutoff, filterval, filterläge ...). sweeps: [(axel, lägsta, högsta)], ett makro var:
     pulsbredd, filter, den styrande stämmans avstånd i halvtoner (SYNC) eller brus i stället för tonen (NOISY).
     RING och LEAP har ingen makro utan styrs direkt, se DIRECT.
@@ -98,7 +98,7 @@ def patch(name, still, ad, sr, clock, m8580, sweeps=(), template=TEMPLATE, level
         raise ValueError("unknown Surge XT patch format")
     xml = data[at:].decode("utf-8")
     ctrl, pw, cut, res, mode = still[:5]
-    values = {"a_pitch": 0.0, "a_polymode": 2,          # en ton i taget, bundna toner utan nytt anslag
+    values = {"a_pitch": 0.0, "a_polymode": 0 if poly else 2,          # en ton i taget, bundna toner utan nytt anslag
               "a_env1_attack": _log2(_seconds(ad >> 4, clock)), "a_env1_decay": _log2(_seconds(ad & 15, clock, FALL)),
               "a_env1_sustain": (sr >> 4) / 15, "a_env1_release": _log2(_seconds(sr & 15, clock, FALL)),
               "a_env1_decay_shape": 2, "a_env1_release_shape": 2, "a_vca_level": float(level - LOUDER[bool(m8580)]),

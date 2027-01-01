@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__, songlengths, vst, xm, xrns
+from . import __version__, notes as plain_notes, songlengths, vst, xm, xrns
 from .analyze import analyze
 from .render import render_log
 from .sidfile import SidFile, capture
@@ -37,6 +37,8 @@ def main():
                     help="xm (default), xrns: Renoise song, or both")
     ap.add_argument("--vst", action="store_true",
                     help="Renoise song played by the free synth Surge XT, which must be installed (experimental)")
+    ap.add_argument("--notes", choices=("chords", "fast"),
+                    help="Renoise song with nothing but notes, for any synth: arpeggios as chords or as fast notes")
     ap.add_argument("--no-sweeps", action="store_true",
                     help="xrns: leave out macro automation (pulse width, filter and pitch), so that more patterns repeat")
     ap.add_argument("--no-wav", action="store_true", help="skip the reference recordings")
@@ -60,7 +62,9 @@ def main():
         base = Path(a.sid).stem + (f"_{a.song}" if a.song else "")
         if a.vst:
             info = vst.export(song, log, out / f"{base}_vst.xrns", sid.model8580)
-        for ext, writer in () if a.vst else (("xm", xm), ("xrns", xrns)):
+        if a.notes:
+            info = plain_notes.export(song, log, out / f"{base}_{a.notes}.xrns", sid.model8580, a.notes == "fast")
+        for ext, writer in () if a.vst or a.notes else (("xm", xm), ("xrns", xrns)):
             if a.format in (ext, "both"):
                 info = writer.export(song, log, out / f"{base}.{ext}", sid.model8580)
     except (ValueError, RuntimeError, OSError) as e:

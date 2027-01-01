@@ -118,12 +118,30 @@ def arpeggio_line(s):
     return tones, where
 
 
-def build_patterns(song, chans, clock, rich=False):
-    """rich: formatet klarar flera effekter på samma rad (Cell.more).
+def build_patterns(song, chans, clock, rich=False, split=lambda ins: True):
+    """rich: formatet klarar flera effekter på samma rad (Cell.more). split: vilka instrument som får ett extra
+    spår när två anslag inte ryms på samma rad.
 
     Mönster om 64 rader. Där toner annars skulle krocka får just de mönstren fler rader och
     lägre speed (Fxx); BPM och takt är desamma i hela låten."""
     fpr, speed, bpm = tempo(song)
+    found = _find_patterns(song, chans, clock, fpr, speed, bpm, rich)
+    if found[-1][LOST]:                           # två slag på samma rad och inga finare rader hjälper: ett spår till
+        for ch in [c for c in chans if split(song.instruments[c["notes"][0].inst])]:
+            used, extra = set(), []
+            for n in ch["notes"]:
+                r = int(round(song.to_step(n.start) * song.grid / fpr * speed) // speed)
+                if r in used:
+                    extra.append(n)
+                used.add(r)
+            if extra:
+                ch["notes"] = [n for n in ch["notes"] if not any(n is x for x in extra)]
+                chans.append({"notes": extra, "end": extra[-1].end})
+        found = _find_patterns(song, chans, clock, fpr, speed, bpm, rich)
+    return found
+
+
+def _find_patterns(song, chans, clock, fpr, speed, bpm, rich):
     base = _build_rows(song, chans, clock, fpr, speed, bpm, rich)
     rows, lost = base[0], base[1]
     fine = {}

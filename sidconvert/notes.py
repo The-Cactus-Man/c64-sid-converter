@@ -16,6 +16,33 @@ SHORTEST = 3                   # bildrutor; kortare toner inne i en ton är glid
 COLUMNS = 12                   # så många notkolumner kan ett spår ha
 
 
+def wobbles(real):
+    """Är arpeggiot egentligen ett brett vibrato, som vandrar steg för steg i stället för att hoppa?"""
+    step = np.abs(np.diff(real))
+    step = step[step > 0.1]
+    return len(np.unique(np.round(real))) > 3 and (step > 2.4).mean() < 0.15
+
+
+def chord_changes(tones, window=24):
+    """Platserna där ett långt arpeggio byter ackord: tonerna före och efter skiljer sig som mest."""
+    def common(part):
+        played, times = np.unique(part, return_counts=True)
+        return set(played[times > 1].tolist())
+
+    score = np.zeros(len(tones) + 1, int)
+    for f in range(window, len(tones) - window + 1):
+        score[f] = len(common(tones[f - window:f]) ^ common(tones[f:f + window]))
+    cuts = []
+    while score.max() > 0:
+        f = g = int(np.flatnonzero(score == score.max())[0])
+        while g + 1 < len(score) and score[g + 1] == score[f]:
+            g += 1
+        f = (f + g) // 2                                 # bytet ligger mitt på platån
+        cuts.append(f)
+        score[max(0, f - window):f + window] = 0
+    return sorted(cuts)
+
+
 def tones_per_frame(n, fast):
     """(toner per bildruta, om rutan hör till ett arpeggio). En ruta är en tuple med MIDI-toner."""
     size = n.end - n.start
@@ -28,9 +55,16 @@ def tones_per_frame(n, fast):
     for s in n.segments:
         a, b = max(0, s.start - n.start), min(size, s.end - n.start)
         last = s.pitch
-        if s.arp and not s.chords:                       # alla toner som spelas, även de som inte ryms i en 0xy-effekt
-            played, times = np.unique(np.round(real[a:b]).astype(int), return_counts=True)
-            chord = tuple(int(x) for x in played[times >= max(1, 0.1 * (b - a))]) or (int(s.pitch),)
+        if s.arp and not s.chords and b > a:
+            if wobbles(real[a:b]):
+                out[a:b] = [(int(round(float(np.median(real[a:b])))),)] * (b - a)
+                continue
+            played = np.round(real[a:b]).astype(int)     # alla toner som spelas, även de som inte ryms i en 0xy-effekt
+            cuts = [0, *chord_changes(played), b - a]
+            chord = []
+            for c, d in zip(cuts, cuts[1:]):
+                x, times = np.unique(played[c:d], return_counts=True)
+                chord += [tuple(int(q) for q in x[times >= max(1, 0.1 * (d - c))]) or (int(s.pitch),)] * (d - c)
         for f in range(a, b):
             if s.chords or s.arp:
                 arp[f] = True
@@ -40,7 +74,7 @@ def tones_per_frame(n, fast):
                     root, more = s.chords[min(f - a, len(s.chords) - 1)]
                     out[f] = tuple(sorted({int(root), *(int(root + x) for x in more)}))
                 else:
-                    out[f] = chord
+                    out[f] = chord[f - a]
                 if out[f][-1] - out[f][0] == 1:          # två grannar är en drill eller ett vibrato, inget ackord
                     out[f] = (int(s.pitch),)
             elif s.slide or s.bend:
@@ -84,14 +118,14 @@ def runs(tones, arp, fast):
 
 
 def sounding(n, ins, clock, fps):
-    """Bildrutan där tonen ska släppas. Släpper SID:en direkt och låter svansen göra jobbet hålls tonen medan den hörs."""
+    """Bildrutan där tonen ska släppas. Klingar tonen minst halva tiden till efter släppet är det svansen som är tonen:
+    håll den då medan den hörs, så att det fungerar även med en synt utan lång release."""
     off = min(max(n.gate_off, n.start + 1), n.end)
-    if off - n.start <= SHORTEST:
-        ad, sr = n.env or (ins.ad, ins.sr)
-        level = envelope.level_at(envelope.gate_on(ad, sr, clock), (off - n.start) / fps)
-        quiet = next((t for t, v in envelope.release(sr, level, clock) if v < 0.3 * level), 0)
-        off = min(n.end, max(off, off + int(quiet * fps)))
-    return off
+    ad, sr = n.env or (ins.ad, ins.sr)
+    level = envelope.level_at(envelope.gate_on(ad, sr, clock), (off - n.start) / fps)
+    quiet = next((t for t, v in envelope.release(sr, level, clock) if v < 0.3 * level), 0) * fps
+    tail = min(n.end - off, int(quiet))
+    return off + tail if 2 * tail >= off - n.start else off
 
 
 class Track:
@@ -138,8 +172,9 @@ def export(song, sidlog, path, m8580=False, fast=False):
     if fast:
         song = xrns._join_pairs(song)
     song.layout = "instrument"
+    is_drum = lambda ins: ins.drum or ins.digi or bool(ins.kit)
     chans = allocate_channels(song)
-    patterns, restart, fpr, speed, _, _, notes = build_patterns(song, chans, clock, rich=True)
+    patterns, restart, fpr, speed, *_ = build_patterns(song, chans, clock, rich=True, split=is_drum)
     row = fpr / fps
     lpb = 4 if 60 / (4 * row) <= 200 else 8
     bpm = 60 / (lpb * row)
@@ -153,7 +188,6 @@ def export(song, sidlog, path, m8580=False, fast=False):
         near = round(t / speed) * speed
         return near if snap and speed >= 4 and abs(t - near) <= 1 else t
 
-    is_drum = lambda ins: ins.drum or ins.digi or bool(ins.kit)
     synth = surge.TEMPLATE.exists()
     gain, sounds = vst.GAIN, {}
     for i in {ch["notes"][0].inst for ch in chans}:
@@ -223,11 +257,9 @@ def export(song, sidlog, path, m8580=False, fast=False):
     written, lost = [], 0
     for _, events, drums in tracks:
         t = Track()
-        seen = set()
-        for e in sorted(events):
-            if e[0] < total and (e[0], e[2]) not in seen:          # samma ton från två stämmor räcker en gång
-                seen.add((e[0], e[2]))
-                t.add(*e, place)
+        once = {(e[0], e[2]): e for e in sorted(events) if e[0] < total}       # samma ton från två stämmor: den längsta
+        for e in sorted(once.values()):
+            t.add(*e, place)
         written.append((t.cells(place), len(t.columns)))
         lost += t.lost
     bodies, order, seen = [], [], {}

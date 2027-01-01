@@ -451,98 +451,49 @@ def volume_steps(notes, keys, log):
 
 
 def find_grid(onsets):
-    """Följ takten från anslag till anslag. Ger (bildrutor per steg, bildrutor, steg).
+    """Hitta takten. Ger (bildrutor per steg, bildrutor, steg).
 
-    Många spelare växlar mellan t.ex. 5 och 6 rutor per steg, och stämmorna kan ligga en ruta isär.
-    Därför räknas varje avstånd om till hela steg i stället för att jämföras med ett fast rutnät."""
-    on = sorted(set(onsets))
-    d = np.diff(on)
-    ok = []
-    for g in np.arange(3, 64, 0.05):
-        near = d[d < 6.5 * g]
-        if len(near) < 0.5 * len(d) or not len(near):
-            continue
-        err = np.abs(near - g * np.round(near / g))
-        # på täta rutnät hamnar nästan allt inom en ruta av en slump: där måste felet vara litet på riktigt
-        good = (err <= 1.0).mean() >= 0.85 if g >= 5 else (err <= 1.0).mean() >= 0.9 and err.mean() < 0.18 * g
-        if good and (near > g / 2).mean() > 0.3:
-            ok.append((float(g), float(err.mean())))
-    if not ok:
-        return 1.0, list(on), [f - on[0] for f in on]
-    top = max(g for g, _ in ok)
-    g = min((x for x in ok if x[0] >= 0.85 * top), key=lambda x: x[1])[0]
-    even = steady(on, g)
-    if even:
-        return even
-    for _ in range(3):
-        frames, steps = [on[0]], [0]
-        group = on[0]                             # första anslaget i det aktuella steget
-        for f in on[1:]:
-            x = (f - group) / g
-            k = round(x)
-            tol = min(2.4, 0.4 * g)               # enstaka toner kan komma ett par rutor sent
-            if abs(x - k) * g > tol or (k == 0 and f - group > 1):              # mellan stegen: halvsteg om det stämmer, annars exakt
-                half = round(x * 2) / 2
-                k = half if abs(x - half) * g <= tol and x >= 0.25 else x
-            frames.append(f)
-            steps.append(steps[-1] + k)
-            if k:
-                group = f
-        steps = realign(steps)
-        # tempot räknas bara på hela steg, så att fritt spelade partier inte drar iväg det
-        whole = [(b - a, y - x) for a, b, x, y in zip(frames, frames[1:], steps, steps[1:])
-                 if abs(y - x - round(y - x)) < 1e-6 and abs((b - a) - (y - x) * g) <= min(1.5, 0.3 * g)]
-        if sum(k for _, k in whole):
-            g = sum(d for d, _ in whole) / sum(k for _, k in whole)
-    return g, frames, steps
+    Ett jämnt rutnät läggs över låten, och det glesaste som passar nästan lika bra som det bästa väljs. Steget
+    behöver inte vara ett helt antal rutor: många spelare växlar mellan t.ex. 5 och 6. Stämmorna kan ligga en ruta
+    isär. Toner mitt emellan två steg får ett halvsteg, och andra toner vid sidan av behåller sitt exakta läge."""
+    on = np.array(sorted(set(onsets)))
+    loose = 1.0, on.tolist(), (on - on[0]).tolist()
+    if len(on) < 4:
+        return loose
+    sizes = np.arange(3, 40, 0.05)
+    off, steps, drift = lay_grid(on, sizes)
+    good = np.abs(off).mean(axis=0) < 0.42 * sizes / 4              # sizes / 4 är felet om tonerna kommer slumpvis
+    exact = sizes + drift / np.maximum(steps[-1] - steps[0], 1)     # fasens vandring visar stegets verkliga längd
+    exact = np.where(np.abs(exact - np.round(exact)) < 0.03, np.round(exact), exact)
+    sizes = np.unique(np.round(exact[good], 3))
+    off, steps, drift = lay_grid(on, sizes)
+    fit = np.abs(off).mean(axis=0) / (sizes / 4)
+    good = (fit < 0.38) & ((np.abs(off) > 1.6).mean(axis=0) < 0.15) & (np.abs(drift) <= 3)
+    if not good.any():
+        return loose
+    good &= fit < fit[good].min() + 0.15
+    near = np.flatnonzero(good & (sizes > 0.97 * sizes[good].max()))
+    i = near[fit[near].argmin()]
+    size, off, steps = float(sizes[i]), off[:, i], steps[:, i]
+    place = steps + off / size
+    half = np.floor(place) + 0.5
+    place = np.where(np.abs(off) <= 1.6, steps, np.where(np.abs(place - half) * size <= 1, half, place))
+    place = np.maximum(np.maximum.accumulate(place) - round(float(place[0])), 0)   # ett förslag hör till första steget
+    return size, on.tolist(), place.tolist()
 
 
-def steady(on, g):
-    """Helt jämnt tempo: läget räknas från låtens början i stället för från förra anslaget, så att
-    avrundningar inte samlas. Fasen följer med långsamt om musiken förskjuts någon ruta."""
-    k = round(g)
-    if abs(g - k) > 0.15:
-        return None
-    f = np.array(on)
-    phase = float(np.bincount(f[:200] % k, minlength=k).argmax())
-    first, steps, miss = phase, [], 0
-    for x in f:
-        pos = (x - phase) / k
-        s = round(pos)
-        res = x - phase - s * k
-        miss += abs(res) > 1.3
-        phase += 0.1 * max(-1.0, min(1.0, res))
-        if abs(res) > 0.4 * k:
-            s = np.floor(pos) + 0.5                   # spelas verkligen mitt emellan två steg
-        steps.append(max(float(s), steps[-1] if steps else -1e9))
-    if miss > 0.1 * len(f) or abs(phase - first) > 3:
-        return None                                   # tempot är inte riktigt k rutor per steg
-    return float(k), list(on), [s - steps[0] for s in steps]
-
-
-def realign(steps, patience=8):
-    """Halvsteg är till för korta, täta partier. Hittar takten inte tillbaka till hela steg inom
-    patience steg flyttas resten av låten till ett helt steg, omväxlande bakåt och framåt så att
-    felen tar ut varandra."""
-    out, shift = [], 0.0
-    for i, s in enumerate(steps):
-        x = s + shift
-        if abs(x - round(x)) > 1e-6:
-            back = False
-            for j in range(i + 1, len(steps)):
-                if steps[j] - s > patience:
-                    break
-                y = steps[j] + shift
-                if abs(y - round(y)) < 1e-6:
-                    back = True
-                    break
-            if not back:
-                down = float(np.floor(x + 1e-6))
-                y = down if shift > 0 and out and down > out[-1] else float(np.ceil(x - 1e-6))
-                shift += y - x
-                x = y
-        out.append(x)
-    return out
+def lay_grid(on, sizes):
+    """Lägg rutnät med stegen sizes över anslagen. Fasen följer med långsamt om musiken förskjuts någon ruta.
+    Ger (avvikelse i rutor och steg för varje anslag och rutnät, hur långt fasen vandrat)."""
+    tries = np.arange(24)[:, None] / 24 * sizes
+    miss = np.abs((on[:200, None, None] - tries + sizes / 2) % sizes - sizes / 2)
+    first = phase = tries[np.minimum(miss, 1.5).sum(axis=0).argmin(axis=0), np.arange(len(sizes))]
+    off, steps = [], []
+    for x in on:
+        steps.append(np.round((x - phase) / sizes))
+        off.append(x - phase - steps[-1] * sizes)
+        phase = phase + 0.1 * np.clip(off[-1], -1, 1)
+    return np.array(off), np.array(steps), phase - first
 
 
 def find_loop(notes, song, frames, limit=None):
@@ -696,20 +647,23 @@ def join_rare(notes, keys, log):
         """Avstånd från de fåtaliga tonernas vanliga läge till det område som det andra ljudet sveper över."""
         return max(many[0] - few[1], few[1] - many[2], 0)
 
-    def louder(k, j, ns):
-        """Hur mycket av tonernas volym som inte ryms under det andra ljudets kurva, i andelar."""
-        miss = 0
-        for n in ns:
-            t = np.linspace(1, max(n.gate_off - n.start, 2), 24) / log.fps
-            mine, other = (np.array([envelope.level_at(envelope.gate_on(*q[1:3], log.clock), x) for x in t]) for q in (k, j))
-            miss = max(miss, float(np.maximum(mine - other, 0).sum() / max(mine.sum(), 1)))
-        return miss
+    def heard(key, n, frames):
+        """Volymen vid varje ruta, först medan tonen hålls och sedan när den klingar ut."""
+        on, gate = envelope.gate_on(*key[1:3], log.clock), max(n.gate_off - n.start, 1)
+        fall = envelope.release(key[2], envelope.level_at(on, gate / log.fps), log.clock)
+        return np.array([envelope.level_at(on, f / log.fps) if f <= gate else envelope.level_at(fall, (f - gate) / log.fps)
+                         for f in frames])
 
-    before = {}                                           # ljudet som stämman spelade närmast före
-    for v in range(4):
-        mine = [(n.start, id(n), k) for n, k in zip(notes, keys) if n.voice == v and not n.ghost]
-        mine.sort(key=lambda x: x[0])
-        before.update({b[1]: a[2] for a, b in zip(mine, mine[1:])})
+    def lost(k, j, ns):
+        """Ryms tonerna inte under det andra ljudets kurva, medan de hålls eller för att de klingar ut mycket längre?"""
+        for n in ns:
+            gate = max(n.gate_off - n.start, 2)
+            for frames, most in (np.linspace(1, gate, 24), 0.1), (np.linspace(1, max(n.end - n.start, gate), 48), 0.8):
+                mine, other = heard(k, n, frames), heard(j, n, frames)
+                if np.maximum(mine - other, 0).sum() > most * max(mine.sum(), 1):
+                    return True
+        return False
+
     pitch = {k: [s.pitch for n in ns for s in n.segments] for k, ns in groups.items()}
     new, soft = {}, {}
     for k, few in groups.items():
@@ -723,18 +677,18 @@ def join_rare(notes, keys, log):
             if not weak and (len(few) > 8 or len(few) > 0.15 * len(many)):
                 continue
             same = k[1:3] == j[1:3]
-            if not (k[3] == j[3] or same and len(k[3]) < len(j[3]) and j[3][:len(k[3])] == k[3]) or k[5] != j[5] and not same:
+            if not (k[3] == j[3] or same and len(k[3]) < len(j[3]) and j[3][:len(k[3])] == k[3]):
                 continue
             (pa, ca), (pb, cb) = color(few), color(many)
             if not min(pitch[j]) - 5 <= np.median(pitch[k]) <= max(pitch[j]) + 5:
                 continue                                  # en melodi hör inte ihop med en bas
             pulse = sum(c & 0x40 > 0 for c in k[3]) >= len(k[3]) / 2
-            if pulse and outside(pa, pb) > 300 or k[4] and outside(ca, cb) > 150 or louder(k, j, few) > 0.1:
+            if pulse and outside(pa, pb) > 300 or k[4] and outside(ca, cb) > 150 or lost(k, j, few):
                 continue
             shared = len({n.voice for n in few} & {n.voice for n in many})
-            fits.append((weak, same, sum(before.get(id(n)) == j for n in few), shared, len(many), j))
+            fits.append((weak, same, shared, len(many), j))
         if fits:
-            new[k], soft[k] = (best := max(fits, key=lambda f: f[:5]))[5], best[0]
+            new[k], soft[k] = (best := max(fits, key=lambda f: f[:4]))[4], best[0]
     for i, (n, k) in enumerate(zip(notes, keys)):
         if k in new:
             keys[i] = new[k]

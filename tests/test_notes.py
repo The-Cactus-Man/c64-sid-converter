@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from sidconvert import notes
-from sidconvert.model import Note, Segment
+from sidconvert.model import Instrument, Note, Segment
 
 
 def tones(segments, curve, fast=False):
@@ -20,12 +20,28 @@ class NotesTest(unittest.TestCase):
     def test_semitone_trill_is_no_chord(self):
         self.assertEqual(tones([Segment(100, 112, 74, arp=(1,))], [74, 74.6] * 6), [(0, 12, (74,))])
 
+    def test_wide_vibrato_is_no_chord(self):
+        curve = 40 + 2.5 * np.sin(np.arange(60) * 0.5)
+        for fast in (False, True):
+            self.assertEqual(tones([Segment(100, 160, 40, arp=(1, 2))], curve, fast), [(0, 60, (40,))])
+
+    def test_chord_change_in_a_long_arpeggio(self):
+        seg = [Segment(100, 220, 60, arp=(4, 7))]
+        self.assertEqual(tones(seg, [60, 64, 67] * 20 + [60, 65, 69] * 20), [(0, 60, (60, 64, 67)), (60, 120, (60, 65, 69))])
+
     def test_slides(self):
         slow = tones([Segment(100, 140, 60, slide=4)], np.linspace(60, 64, 40))
         self.assertEqual([x for _, _, x in slow], [(60,), (61,), (62,), (63,), (64,)])
         fast = tones([Segment(100, 106, 60, slide=12), Segment(106, 130, 72)], [*np.linspace(60, 72, 6), *[72] * 24])
         self.assertEqual(fast, [(0, 30, (72,))])
         self.assertEqual(tones([Segment(100, 110, 90, slide=-50)], np.linspace(90, 40, 10)), [(0, 10, (90,))])
+
+    def test_ringing_tail_is_held(self):
+        ins = Instrument("", 0x5A, 0xEF, False, [])
+        held = lambda gate, end: notes.sounding(Note(0, 0, gate, end, [Segment(0, end, 60)]), ins, 985248, 50)
+        self.assertGreater(held(13, 735), 200)            # Combat School: slutackordet släpps direkt men klingar i sekunder
+        self.assertEqual(held(9, 12), 9)                  # en kort lucka före nästa ton är kvar
+        self.assertEqual(held(3, 5), 5)
 
     def test_columns(self):
         t = notes.Track()

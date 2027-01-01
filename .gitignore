@@ -12,3 +12,6 @@ out/
 
 # private working notes
 TODO.md
+
+# local settings for "SID Converter.bat"
+settings.local.bat

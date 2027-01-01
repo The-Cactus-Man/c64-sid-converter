@@ -426,7 +426,7 @@ def _build_rows(song, chans, clock, fpr, speed, bpm, rich=False):
                     # vibratot svänger inte kring tonen: finjustera mittpunkten
                     amt = round(abs(n.vib_shift) * 16)
                     if amt > 15:                              # ryms inte i ett fint steg: glid dit under första raden
-                        c.fx, c.arg = 1 if n.vib_shift > 0 else 2, round(amt / (speed - 1))
+                        c.fx, c.arg = 1 if n.vib_shift > 0 else 2, min(255, round(amt / (speed - 1)))
                     else:
                         c.fx, c.arg = 0xE, (0x10 if n.vib_shift > 0 else 0x20) | amt
                 tpr = fpr / speed

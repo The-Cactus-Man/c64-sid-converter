@@ -862,7 +862,8 @@ def analyze(sid, log, limit=None):
                 n.vib_depth, n.vib_period = vibrato(curve, s)
                 if n.vib_depth:
                     q = curve[s.start:s.end]
-                    moving = np.flatnonzero(np.abs(np.diff(q)) > 0.02)
+                    step = np.abs(np.diff(q))
+                    moving = np.flatnonzero(step > min(0.02, step.max() / 2))      # ett långsamt vibrato rör sig mindre per ruta
                     n.vib_from, n.vib_to = s.start + int(moving[0]), s.start + int(moving[-1]) + 2
                     n.vib_shift = float((q.max() + q.min()) / 2 - s.pitch)
                     # bundna toner intill med samma svängning

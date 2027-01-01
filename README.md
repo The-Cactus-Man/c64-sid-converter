@@ -30,6 +30,9 @@ This writes `tune.xm`, a reference recording of the original (`tune_original.wav
 | `--vst` | write a Renoise song (`tune_vst.xrns`) where the notes are played by the free synth [Surge XT](https://surge-synthesizer.github.io/), see below |
 | `--songlengths FILE` | path to `Songlengths.md5` |
 
+On Windows you can also drop SID files on `SID Converter.bat` in a downloaded copy of this repository. It asks for the format,
+the subtunes (short ones are listed as sound effects) and the folder.
+
 The tune ends where it loops or goes silent. If it does neither, the length is looked up in `Songlengths.md5` from the
 [High Voltage SID Collection](https://www.hvsc.c64.org/). The file is found automatically if the tune is inside an HVSC
 folder. Otherwise use `--songlengths` or set the environment variable `SID_SONGLENGTHS`. Without it, 400 seconds are

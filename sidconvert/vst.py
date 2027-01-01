@@ -419,5 +419,6 @@ def export(song, sidlog, path, m8580=False):
             for k, s in enumerate(sets[0][1]):
                 data = np.clip(np.round(s.data * gain), -32768, 32767).astype(np.int16)
                 z.writestr(f"SampleData/Instrument{index:02d} ({name})/Sample{k:02d} ({name}).flac", xrns.flac(data))
+    notes.pop("effects that did not fit", None)            # gäller bara böjningar, och de ligger i automationen
     return dict(channels=len(chans), rows=sum(map(len, patterns)), patterns=len(bodies), speed="/".join(map(str, speeds)),
                 bpm=f"{bpm:.4g}", synths=played, notes=notes)
